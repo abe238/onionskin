@@ -76,7 +76,7 @@ Quick fixes need macOS 26 or later, Apple silicon and Apple Intelligence turned 
 
 ## The editor runs on your machine
 
-The editor and its small server run on your computer, on the loopback address only, and the page makes no outside requests. When you press Send, your document goes to the coding agent you already use, Claude Code or Codex. Every batch carries the text of the whole document, not only the part you commented on, because the agent needs it to find the right place.
+The editor and its small server run on your computer, on the loopback address only, and the editor page makes no outside requests. When you press Send, your document goes to the coding agent you already use, Claude Code or Codex. Every batch carries the text of the whole document, not only the part you commented on, because the agent needs it to find the right place.
 
 - **No Onionskin cloud.** Onionskin itself does not upload your files. There is no Onionskin account and no Onionskin cloud.
 - **Loopback only.** The local server listens on loopback, so other machines on your network cannot reach it.
@@ -97,7 +97,7 @@ Your coding agent works the way it already does. Whatever it normally sends to i
 
 ### Can I see it without installing anything?
 
-Yes. The demo page plays a 30 second recording of the real editor on a Markdown file. No install, and nothing runs in your browser except the video.
+Yes. The demo page plays a 30 second recording of the real editor on a Markdown file. Nothing to install: the demo is a video.
 
 ### Which coding agents does it work with?
 
@@ -105,7 +105,7 @@ Claude Code and Codex, in two different ways. Type onionskin report.docx in a te
 
 ### Does my file leave my computer?
 
-The editor and its small server run on your computer, and the page makes no outside requests. When you press Send, your document goes to the coding agent you already use, Claude Code or Codex, so whatever that agent normally sends to its model provider still applies. Every batch carries the text of the whole document, not only the part you commented on, because the agent needs it to find the right place. Only quick fixes and the plain quick commands stay entirely on your Mac. The background agent can change your document only through Onionskin's own commands. In our tests it could not read your other files or reach the network, and it is started without API keys in its environment.
+The editor and its small server run on your computer, and the editor page makes no outside requests. When you press Send, your document goes to the coding agent you already use, Claude Code or Codex, so whatever that agent normally sends to its model provider still applies. Every batch carries the text of the whole document, not only the part you commented on, because the agent needs it to find the right place. Only quick fixes and the plain quick commands stay entirely on your Mac. The background agent can change your document only through Onionskin's own commands. In our tests it could not read your other files or reach the network, and it is started without API keys in its environment.
 
 ### What happens with HTML and Markdown files?
 
