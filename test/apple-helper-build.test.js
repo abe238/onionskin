@@ -60,3 +60,13 @@ test("the real build: arm64 only, minimum macOS 26.0, about 100 KB, the same byt
   assert.ok(!bytes.includes(Buffer.from(os.homedir())), "no home path");
   assert.ok(!bytes.includes(Buffer.from(tmp)), "no build folder path");
 });
+
+// Homebrew builds the helper on the person's Mac, and a Mac on macOS 26 has the macOS 26 SDK, where the type LanguageModelError does not
+// exist (it came with the macOS 27 SDK). The source must still compile there. Type check only: nothing is built or run.
+const sdk26 = "/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk";
+test("the source type-checks against the macOS 26 SDK, and still names the macOS 27 error type for the newer SDK", { skip: haveTools && fs.existsSync(sdk26) ? false : "needs the macOS developer tools and the macOS 26 SDK" }, () => {
+  const r = spawnSync("/usr/bin/swiftc", ["-typecheck", "-parse-as-library", "-target", HELPER_TARGET, "-sdk", sdk26, HELPER_SOURCE], { encoding: "utf8", timeout: 5 * 60_000 });
+  assert.equal(r.status, 0, r.stderr);
+  const src = fs.readFileSync(HELPER_SOURCE, "utf8");
+  assert.match(src, /#if canImport\(FoundationModels, _version: 2\)[^\n]*\n\s*if #available\(macOS 27\.0, \*\), let e = error as\? LanguageModelError \{/);
+});

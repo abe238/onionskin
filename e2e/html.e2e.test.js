@@ -105,6 +105,61 @@ async function commentOn(page, needle, words) {
   return card;
 }
 
+/**
+ * The card of a comment the agent answered by changing its own words: done, with no claim about its place (not "Moved or removed"):
+ * it reads "Original place not found" and keeps the words it was made on.
+ */
+async function placeKept(page, card) {
+  const got = async () => ({ status: await card.getAttribute("data-status"), resolved: await card.getAttribute("data-resolved") });
+  await until(async () => {
+    const g = await got();
+    return g.status === "done" && g.resolved === "no-place";
+  }, "the done card makes no claim about its place", 20000).catch(async (e) => {
+    throw new Error(`${e.message}: ${JSON.stringify(await got())} ${await card.textContent()}`);
+  });
+  const text = await card.textContent();
+  assert.doesNotMatch(text, /Moved or removed|no longer in the file/);
+  assert.match(text, /Original place not found/);
+}
+
+describe("HTML: a comment on words the agent then changed, in an element that starts with a label", () => {
+  const PAGE = Buffer.from(`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Columns</title>
+<style>.row { display: flex; gap: 1rem } .tag { font-weight: bold; margin-right: .5rem }</style></head>
+<body>
+<h1>Two columns</h1>
+<div class="row">
+  <div class="col A"><span class="tag">A</span>Plain text here about the spring planting plan for the north bed.</div>
+  <div class="col B"><span class="tag">B</span>Other words entirely, about watering the south bed in the evening.</div>
+</div>
+</body>
+</html>
+`);
+  let w, file, page, agent;
+  before(async () => {
+    ({ w, file } = world("columns.html", PAGE));
+    agent = startAgent(w, file, { find: "spring planting", replace: "autumn sowing" });
+    page = await openPage(w, file);
+  });
+  after(async () => {
+    agent?.stop();
+    await page?.close();
+    await w?.cleanup();
+  });
+
+  test("the agent's replace inside the commented words: the card stays on the element, changed, not moved or removed", async () => {
+    const card = await commentOn(page, "spring planting plan", "Say autumn sowing.");
+    await page.waitForTimeout(400);
+    await page.locator(q("send")).click();
+    await until(async () => fs.readFileSync(file).includes("autumn sowing plan"), "the agent's change on disk", 40000).catch((e) => {
+      throw new Error(`${e.message}\nthe fake agent said:\n${agent.out().slice(-3000)}`);
+    });
+    await until(async () => /autumn sowing plan/.test(await frameText(page)), "the view shows the new text");
+    await placeKept(page, card);
+  });
+});
+
 describe("HTML: the whole loop", () => {
   let w, file, page, agent;
   before(async () => {
@@ -140,6 +195,7 @@ describe("HTML: the whole loop", () => {
     assert.ok(after1.subarray(at + Buffer.byteLength("cold-hardy crops")).equals(SAMPLE.subarray(at + Buffer.byteLength("hardy crops"))), "bytes after the edit are unchanged");
     await until(async () => /cold-hardy crops go there first/.test(await frameText(page)), "the view shows the new text");
     await page.locator(q("activity-entry")).first().waitFor({ timeout: 20000 });
+    await placeKept(page, card);
     // History lists the run with the changed text
     await page.locator(q("panel-history")).scrollIntoViewIfNeeded();
     const row = page.locator(q("history-row")).first();

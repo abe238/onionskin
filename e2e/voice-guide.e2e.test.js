@@ -253,6 +253,8 @@ describe("the request", () => {
       assert.ok(!fs.existsSync(draftPath(w)), "the draft is discarded after Save");
       assert.equal(await T(page, "voice-guide-status").innerText(), "Voice guide: saved, sent with every request");
       assert.equal(await T(page, "voice-guide-note").innerText(), "Saved. Your guide goes to the agent with every request.");
+      // the line that shows while the panel is closed names the guide too: "none" there would hide that it is sent
+      assert.match(await T(page, "style-summary").innerText(), /^Writing preferences: your voice guide$/);
 
       agent = await listen(w, file, page);
       await T(page, "overall-note").fill("One more check on paragraph 020.");
@@ -638,6 +640,7 @@ describe("the editor", () => {
       await T(page, "voice-guide-editor").waitFor({ state: "detached" });
       assert.equal(await T(page, "voice-guide-note").innerText(), "Saved. It is not sent until you switch it on.");
       assert.equal(await T(page, "voice-guide-status").innerText(), "Voice guide: saved, not sent");
+      assert.match(await T(page, "style-summary").innerText(), /^Writing preferences: none$/);
       const agent = await listen(w, file, page);
       await T(page, "overall-note").fill("Please check paragraph 020.");
       await page.waitForTimeout(800);

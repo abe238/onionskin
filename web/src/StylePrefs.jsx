@@ -111,7 +111,9 @@ export function StylePrefs({ sid, session, readOnly, guideDirtyRef }) {
   };
 
   const on = TRAITS.filter((t) => style.traits.includes(t.id));
-  const summary = [...on.map((t) => t.label), ...(style.words ? ["your own words"] : [])];
+  // a saved voice guide that is sent with every request is part of how the agent is told to write, so the closed line names it too
+  const guideOn = voice?.guide?.text && voice.guide.on;
+  const summary = [...on.map((t) => t.label), ...(style.words ? ["your own words"] : []), ...(guideOn ? [voice.guide.send === "short" ? "your voice guide (short form)" : "your voice guide"] : [])];
   const keep = (e) => e.preventDefault();
 
   return (

@@ -2,6 +2,8 @@
 
 Run `onionskin status <file>` first; it never blocks and says what state the file is in. When a command fails for a reason you do not understand (command not found, the server will not start, checks skipped), run `onionskin doctor` and relay its `MISSING` and `NOTE` lines, each of which ends with the command that fixes it, to the user. Its output holds no tokens or document names.
 
+`unsent_edits` in `status` counts only the edits the server already holds. Text the user typed in an HTML page stays in the page until they press Send, so `"unsent_edits": 0` does not mean nothing was typed or that typing was lost. The page's own line ("1 unsent text edit") is the place to look. Their Send writes those edits into the file; the batch lists them under `untrusted_document_evidence.user_edits` (up to 2,000 edit records).
+
 ## The server is not running
 
 `status` prints `{"state":"no-server"}` and `done` says the server is not running. `open` and `poll` start it automatically. After a machine restart or an idle shutdown (the server stops itself after about two hours with no poller, no delivered batch and no browser connected), run `onionskin open <file>` again; the user's saved comments are kept in the state directory (`~/.onionskin/`) and come back. A `done` for a batch that was lost this way fails with "no batch is in progress"; tell the user and start over with `open`.

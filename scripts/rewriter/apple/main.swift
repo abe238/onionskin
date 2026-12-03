@@ -73,6 +73,8 @@ let startCodes = ["deviceNotEligible": "device_not_eligible", "appleIntelligence
 
 /// A failed answer's code: a refusal stays a refusal, so the server can tell "refused" from "failed".
 func failureCode(_ error: Error) -> String {
+  // LanguageModelError came with the macOS 27 SDK (FoundationModels 2). An older SDK compiles without this block, which only ever runs on macOS 27.
+  #if canImport(FoundationModels, _version: 2)
   if #available(macOS 27.0, *), let e = error as? LanguageModelError {
     switch e {
     case .guardrailViolation, .refusal: return "refused"
@@ -83,6 +85,7 @@ func failureCode(_ error: Error) -> String {
     default: return "generate_failed"
     }
   }
+  #endif
   if let e = error as? LanguageModelSession.GenerationError {
     switch e {
     case .guardrailViolation, .refusal: return "refused"

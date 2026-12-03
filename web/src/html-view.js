@@ -42,6 +42,8 @@ export const SAY = {
   copied: "Copied",
   dismiss: "Done",
   blocked: "New lines and elements are the agent's job: say what you want in the comment.",
+  // a change that is more than text (it removed or joined parts of the page, or reached text that cannot be typed in) and was put back
+  putBack: "That change was put back: only the words can be changed here. Say what you want in the comment.",
   running: "The agent is working; comment now and fix text when it is done.",
   // read only for another reason than a run (setReadOnly's reason): its own sentence
   otherTab: "This file is open for editing in another tab, so typing is off here; comments still work.",
@@ -636,6 +638,20 @@ export function emptiedSlots(before, after) {
     if (t === "T") slot++;
   }
   return j === b.length && gone.length ? gone : null;
+}
+
+/**
+ * Could the gone slots of emptiedSlots be other ones? The shape key has no closing tags, so a gone text slot right beside a kept one
+ * (`<span>T` then `T`: the end of the span is between them) fits either. `gone` are slot indexes of `before`. The page asks this only
+ * when the Text nodes themselves cannot say which slots are gone (web/src/html-frame.js goneSlots).
+ */
+export function ambiguousGone(before, gone) {
+  const a = shapeTokens(before);
+  const slotAt = [];
+  let slot = 0;
+  a.forEach((t, i) => (slotAt[i] = t === "T" ? slot++ : -1));
+  const g = new Set(gone); // one pass over a part with very many slots
+  return a.some((t, i) => t === "T" && g.has(slotAt[i]) && ((a[i - 1] === "T" && !g.has(slotAt[i - 1])) || (a[i + 1] === "T" && !g.has(slotAt[i + 1]))));
 }
 
 // ---- pending edits (R9) -------------------------------------------------------------------------------------------------------------

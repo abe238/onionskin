@@ -9,7 +9,7 @@
 // Every call on a frame node goes through realmDom (getters and methods of the page's own realm, R4). Nothing reads a property of a
 // frame object. No `addEventListener` call in this file targets a frame node, document or window (test/html-frame-listeners.test.js).
 
-import { anchorFromElement, anchorFromRange, buildIndex, canType, crashFlag, createEdits, editableSet, editHash, emptiedSlots, identities, locatedOf, rangeOfLocation, realmDom, registerSlot, replaceHidden, restoreShape, SAY, shapeOf, slotNodes, slotOfNode, slotText, typedChange } from "./html-view.js";
+import { ambiguousGone, anchorFromElement, anchorFromRange, buildIndex, canType, crashFlag, createEdits, editableSet, editHash, emptiedSlots, identities, locatedOf, rangeOfLocation, realmDom, registerSlot, replaceHidden, restoreShape, SAY, shapeOf, slotNodes, slotOfNode, slotText, typedChange } from "./html-view.js";
 
 const TICK_MS = 50;
 // The parts the person may type in come editable in the copy (src/html.js editHosts). An element with more than EDIT_HOST_MAX nodes in
@@ -20,6 +20,8 @@ const ARM_MS = 8; // one task of the pass that reads the parts, at most (a page 
 // there). A page with more than this is compared in turn: such typing is seen within (its nodes / SCAN_NODES) ticks, and at flush.
 const SCAN_NODES = 500;
 const HINT_MS = 4500;
+// a change that was put back is said for longer: the person looks at the text first, then for why it came back
+const PUT_BACK_MS = 9000;
 const FLASH_MS = 1600;
 const DRAG_PX = 4; // comment mode: a press that moves this far selects text instead of picking the element
 
@@ -55,6 +57,9 @@ export function createFrameView({ ui, flag = crashFlag(), focusPage = null }) {
   // the parts made editable ahead: info (element -> {key, n0, count}: its last good shape and its slots), known[n] (the text slot n
   // last held as far as the view knows), list (in tree order, compared in turn from `scan`), next (the pass's next slot)
   let arm = null;
+  const broken = new Set(); // parts refused (refusePart) until the version is set again
+  let reloadDue = null; // the promise of that, while it waits for the other parts to be compared
+  let recovering = false; // from the first refused part until the version is set again (one recovery per version)
   let last = null; // the last selection read
   let pendingSel = false;
   let selTicks = 0;
@@ -98,6 +103,7 @@ export function createFrameView({ ui, flag = crashFlag(), focusPage = null }) {
     finishHost();
     if (ver && !ver.plain) flag.clear(ver.version); // replaced before it loaded: not a crash
     stopArming();
+    broken.clear(); // parts refused on the version this one replaces: their document is let go
     doc = null;
     ix = null;
     byId = null;
@@ -129,6 +135,7 @@ export function createFrameView({ ui, flag = crashFlag(), focusPage = null }) {
     const view = getViewState();
     finishHostQuiet();
     stopArming();
+    broken.clear();
     doc = null;
     ix = null;
     byId = null;
@@ -138,6 +145,43 @@ export function createFrameView({ ui, flag = crashFlag(), focusPage = null }) {
     if (!v.plain) flag.set(v.version);
     frame.inert = !v.plain;
     frame.srcdoc = typeof v.copy === "string" ? v.copy : new TextDecoder("utf-8").decode(v.copy);
+  }
+
+  /**
+   * A part the view cannot put back from what it holds (adopt) is refused: it is not compared or typed in any more, and the version is set
+   * again (reloadSame) only after every other part was compared, so words typed in another part that the view has not looked at yet are
+   * recorded first and go back in with the pending edits. Setting the version again at once lost them, and a Send in that moment went
+   * out without them. The frame takes no input meanwhile. flush waits for this.
+   */
+  function refusePart(el) {
+    broken.add(el);
+    arm?.info.delete(el);
+    if (recovering) return;
+    recovering = true;
+    // nothing more is typed from here until the version is set again: a key typed in a part the scan below had already compared would be
+    // in no edit and gone with the old document
+    frame.inert = true;
+    const v = ver;
+    // started in a later task step, so `recovering` and `reloadDue` are set before the scan can refuse a second part
+    reloadDue = Promise.resolve().then(async () => {
+      try {
+        if (ver === v && ready() && host && !broken.has(host.el)) checkHost(); // the part under the caret is not in the scan
+        await scanAll();
+      } finally {
+        reloadDue = null;
+        recovering = false;
+        if (ver === v && ready() && !destroyed) {
+          reloadSame();
+          hint(SAY.putBack, null); // said again: setting the version again clears the line said when the part was refused
+        }
+      }
+    });
+  }
+  /** Is `node` in a part that was refused and waits for the version to be set again? Nothing typed there is taken. */
+  function inBroken(node) {
+    if (!broken.size) return false;
+    for (let x = node; x && D.type(x) !== 9; x = D.parent(x)) if (broken.has(x)) return true;
+    return false;
   }
 
   /** The iframe element's load event (a listener on the page's own element, not inside the frame). */
@@ -369,8 +413,8 @@ export function createFrameView({ ui, flag = crashFlag(), focusPage = null }) {
     if (now.key !== info.key && !emptiedSlots(info.key, now.key)) {
       const anchor = anchorFromElement(el, ctx());
       const rect = toPage(D.box(D.rect(el)));
-      reloadSame();
-      hint(SAY.blocked, null);
+      refusePart(el);
+      hint(SAY.putBack, null);
       emit("blocked", { reason: "structure", anchor, rect });
       return null;
     }
@@ -397,7 +441,7 @@ export function createFrameView({ ui, flag = crashFlag(), focusPage = null }) {
     if (!a) return;
     for (let i = 0; i < a.list.length && a === arm && ready(); ) {
       const t0 = performance.now();
-      for (; i < a.list.length && performance.now() - t0 < ARM_MS; i++) if (a.info.has(a.list[i]) && !(host && host.el === a.list[i])) check(a.list[i]);
+      for (; i < a.list.length && a === arm && ready() && performance.now() - t0 < ARM_MS; i++) if (a.info.has(a.list[i]) && !(host && host.el === a.list[i])) check(a.list[i]);
       if (i < a.list.length) await new Promise((r) => setTimeout(r, 0));
     }
   }
@@ -424,6 +468,7 @@ export function createFrameView({ ui, flag = crashFlag(), focusPage = null }) {
     const node = sel.startContainer;
     if (host && D.contains(host.el, node)) return;
     finishHost();
+    if (inBroken(node)) return;
     const H = armedAt(node);
     if (H) {
       host = adopt(H);
@@ -485,13 +530,14 @@ export function createFrameView({ ui, flag = crashFlag(), focusPage = null }) {
         const anchor = anchorFromElement(el, ctx());
         const rect = toPage(D.box(D.rect(el)));
         host = null;
-        reloadSame();
+        refusePart(el);
+        hint(SAY.putBack, null);
         emit("blocked", { reason: "structure", anchor, rect });
         return;
       }
     }
     if (now.key !== host.snap.key) {
-      const gone = emptiedSlots(host.snap.key, now.key);
+      const gone = goneSlots(host.snap, now);
       if (!gone) return blocked("structure");
       // the slots that still hold text, in order, take their new text; the gone ones hold ""
       const kept = now.texts.slice();
@@ -533,6 +579,26 @@ export function createFrameView({ ui, flag = crashFlag(), focusPage = null }) {
       if (arm) arm.known[n] = now.texts[k];
     });
   }
+  /**
+   * The text slots of `snap` that typing emptied (emptiedSlots), or null when the change is anything else. Which slots: the shape alone
+   * cannot always tell (in `<span><b>X</b>Label</span>Body` with "Label" deleted, the two keys also fit "Body" deleted, and taking the
+   * wrong one would empty Body and write Body's words over Label), so the Text nodes themselves say it: a slot whose first node is still
+   * in the part is kept. Asked only where the shape has two readings (a kept text slot right beside a gone one, ambiguousGone); where
+   * it has one, the shape's answer stands as it always did. Two readings and nodes the browser replaced: the change is put back.
+   */
+  function goneSlots(snap, now) {
+    const gone = emptiedSlots(snap.key, now.key);
+    if (!gone) return null;
+    if (!ambiguousGone(snap.key, gone)) return gone; // one reading only: the shape's answer, as always
+    const live = new Set(now.datas.map(([t]) => t)); // the Text nodes in the part now: one pass, no walk up the tree per slot
+    const kept = snap.slots.map((first, k) => (live.has(first) ? k : -1)).filter((k) => k >= 0);
+    if (kept.length === now.slots.length && kept.every((k, j) => snap.slots[k] === now.slots[j])) {
+      const keptSet = new Set(kept); // a part with tens of thousands of slots: one pass, not a search per slot
+      const byNode = snap.slots.map((_, k) => k).filter((k) => !keptSet.has(k));
+      return byNode.length ? byNode : null;
+    }
+    return null; // two readings and the nodes cannot say which: put back
+  }
   const canTypeSlot = (first, n) => {
     registerSlot(ix, D, first, n);
     return canType(first, ctx());
@@ -555,7 +621,7 @@ export function createFrameView({ ui, flag = crashFlag(), focusPage = null }) {
   function blocked(reason) {
     const el = host.el;
     putBack();
-    hint(SAY.blocked, el);
+    hint(reason === "newline" ? SAY.blocked : SAY.putBack, el);
     emit("blocked", { reason, anchor: anchorFromElement(el, ctx()), rect: toPage(D.box(D.rect(el))) });
   }
 
@@ -619,8 +685,11 @@ export function createFrameView({ ui, flag = crashFlag(), focusPage = null }) {
   function hint(text, el) {
     clearTimeout(hintTimer);
     const b = el && doc ? D.box(D.rect(el)) : null;
-    ui({ hint: { text, x: b ? Math.max(8, b.left) : 8, y: b ? Math.max(8, b.bottom + 6) : 8 } });
-    hintTimer = setTimeout(() => ui({ hint: null }), HINT_MS);
+    // under the element, kept inside the view: the end of a part taller than the view is below it, where the line would not be seen
+    // a put-back line sits lower: the selection that was deleted is back, and its Comment and Ask buttons open right under the element
+    const drop = text === SAY.putBack ? 48 : 6;
+    ui({ hint: { text, x: b ? Math.max(8, Math.min(b.left, frame.clientWidth - 436)) : 8, y: b ? Math.max(8, Math.min(b.bottom + drop, frame.clientHeight - 96)) : 8 } });
+    hintTimer = setTimeout(() => ui({ hint: null }), text === SAY.putBack ? PUT_BACK_MS : HINT_MS);
   }
 
   // ---- comment and pin modes: the page's own layer over the frame --------------------------------------------------------------------
@@ -811,6 +880,7 @@ export function createFrameView({ ui, flag = crashFlag(), focusPage = null }) {
       async flush() {
         if (host) checkHost();
         await scanAll();
+        if (reloadDue) await reloadDue; // a refused part: every other part is compared first, then the version is set again
       },
       onPick: on("pick"),
       onBlocked: on("blocked"),

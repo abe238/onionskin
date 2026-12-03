@@ -637,3 +637,35 @@ test("pending edits after a version change: a sibling that already reads like th
   const q = movedTo(F, version('<p id="original">Hello<br>Hello<br>Hello Alice<br>Tail</p>'));
   assert.deepEqual([q.placed.length, q.applied.length, q.lost.length, F.lost().length], [0, 0, 1, 1]);
 });
+
+test("emptied text (6b): only emptied text slots count; an element gone with its text, or any other change of shape, does not", async () => {
+  const { emptiedSlots } = await import("../web/src/html-view.js");
+  // one text, emptied: the browser removes the node, or leaves a <br>
+  assert.deepEqual(emptiedSlots("T", ""), [0]);
+  assert.deepEqual(emptiedSlots("T", "<br>"), [0]);
+  // a label and then text: the text emptied, the label kept
+  assert.deepEqual(emptiedSlots("<span>TT", "<span>T"), [1]);
+  assert.deepEqual(emptiedSlots("<span>TT", "<span>T<br>"), [1]);
+  // everything in the part deleted, the browser took the label's element too: more than text, so it is put back
+  assert.equal(emptiedSlots("<span>TT", ""), null);
+  assert.equal(emptiedSlots("<span>TT", "<br>"), null);
+  assert.equal(emptiedSlots("<span>T<b>T<br>T", "<br>"), null);
+  // an element gone while text stays (the text of two elements joined): not taken
+  assert.equal(emptiedSlots("<span>T<b>T<br>T", "<span>T<b>TT"), null);
+  assert.equal(emptiedSlots("<span>TT", "T"), null);
+  assert.equal(emptiedSlots("T<a>T", "T"), null);
+  // nothing differs
+  assert.equal(emptiedSlots("<span>TT", "<span>TT"), null);
+});
+
+test("emptied text: a gone slot right beside a kept one cannot be told from the shape alone", async () => {
+  const { ambiguousGone } = await import("../web/src/html-view.js");
+  // <span><b>X</b>Label</span>Body: the shape says the last slot is gone, and "Label" gone fits as well
+  assert.equal(ambiguousGone("<span><b>TT" + "T", [2]), true);
+  assert.equal(ambiguousGone("<span>TT", [1]), true);
+  // an element between them: only one reading
+  assert.equal(ambiguousGone("T<br>T", [1]), false);
+  assert.equal(ambiguousGone("<span>T<b>T<br>T", [2]), false);
+  // every slot of a run gone: nothing to mix up
+  assert.equal(ambiguousGone("<span>TT", [0, 1]), false);
+});

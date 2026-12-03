@@ -85,9 +85,12 @@ function Card({ ack, live, mac, readOnly, held, checking, slow, c, n, rz, focus,
   // its place in it: an ordinary draft card)
   const mdNoPlace = format === "markdown" && ((rz ? !rz.loc : !c.anchor?.location) || (mdDraft && c.status === "draft" && !c.anchor?.location?.draftSha));
   const mdAgain = mdNoPlace && !["done", "declined", "asked"].includes(c.status);
-  const moved = format === "markdown" ? false : rz && !rz.loc;
+  // HTML: a comment the agent has answered whose place is not found any more (most often the agent changed the very words it was made
+  // on, or took the element out as asked) shows its answer and the words it was made on, with no alarm. An open one keeps the warning.
+  const htmlNoPlace = format === "html" && !!rz && !rz.loc && ["done", "declined"].includes(c.status);
+  const moved = format === "markdown" || htmlNoPlace ? false : rz && !rz.loc;
   const loc = rz?.loc || c.anchor?.location;
-  const state = mdAgain ? "select-again" : mdNoPlace ? "no-place" : moved ? "moved" : rz ? "ok" : "local";
+  const state = mdAgain ? "select-again" : mdNoPlace || htmlNoPlace ? "no-place" : moved ? "moved" : rz ? "ok" : "local";
   const pin = c.kind === "pin";
   const prot = isProtected(loc);
   const label = labelFor(format, loc, { text: rz?.text ?? (format === "markdown" ? c.anchor?.quote : undefined), heading: rz?.heading });
@@ -130,11 +133,13 @@ function Card({ ack, live, mac, readOnly, held, checking, slow, c, n, rz, focus,
             {c.text || label}
           </button>
         )}
-        <button type="button" className="locate" hidden={!open} onClick={() => onGoto(c)} aria-label={mdAgain ? `${pin ? "Pin" : "Comment"} ${n}: select the words again` : moved ? `${pin ? "Pin" : "Comment"} ${n}: moved or removed` : `${pin ? "Pin" : "Comment"} ${n}: go to ${label}${otherSheet ? " (another sheet)" : ""}`}>
+        <button type="button" className="locate" hidden={!open} onClick={() => onGoto(c)} aria-label={mdAgain ? `${pin ? "Pin" : "Comment"} ${n}: select the words again` : htmlNoPlace ? `${pin ? "Pin" : "Comment"} ${n}: original place not found` : moved ? `${pin ? "Pin" : "Comment"} ${n}: moved or removed` : `${pin ? "Pin" : "Comment"} ${n}: go to ${label}${otherSheet ? " (another sheet)" : ""}`}>
           {mdAgain ? (
             <>
               <Icon name="info" size={13} /> Select again
             </>
+          ) : htmlNoPlace ? (
+            <>Original place not found</>
           ) : moved ? (
             <>
               <Icon name="alert" size={13} /> Moved or removed

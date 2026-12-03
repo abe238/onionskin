@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.0.4 (2026-12-03)
+
+Fixes in the page, from a day of real use on an HTML file.
+
+### Fixed
+- HTML: a change that is more than text (deleting a whole part together with its label, or joining a heading with the text under it) was put back with a short, unclear line. The line now says what happened and stays for nine seconds, inside the view: "That change was put back: only the words can be changed here. Say what you want in the comment."
+- HTML: Send pressed right after such a change failed. It now sends, with what you typed in other parts of the page.
+- HTML: deleting one of two texts that sit next to each other inside nested elements could empty the wrong one. The editor now empties the text you deleted when it can tell which one it is; otherwise it puts the change back and says so.
+- HTML: after the agent changed the words you commented on, the card said "Moved or removed" with a warning. When the editor can no longer find the place of a comment the agent has answered, its card now reads "Original place not found" and keeps the words it was made on, with no warning.
+- Writing preferences: the closed line said "none" while a saved voice guide was being sent. It now names the guide.
+
+### Changed
+- The docs for `onionskin status` now say that `unsent_edits` does not count text typed in an HTML page that has not been sent yet.
+
+### Known issues
+- Everything listed under Known issues for 1.0.1 still holds.
+- HTML: deleting everything in a part that holds a label and text in one go (select all of it, Delete) is put back, with the line above. Delete the text and the label one at a time, or comment.
+- The closed Writing preferences line can be out of date when the guide was changed in another tab.
+- When the agent answers a comment that needs no change, the only fitting answer is still a decline with a note, so the card reads "Declined".
+- A warning from an agent's first try that was refused can stay on the run after its second try succeeded.
+
 ## 1.0.3 (2026-11-23)
 
 A small release for copies installed with Homebrew.

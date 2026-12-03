@@ -109,7 +109,8 @@ describe("writing preferences", () => {
     // the button says what it clears, and the guide stays
     assert.equal((await T(page, "style-clear").innerText()).trim(), "Clear preferences");
     await T(page, "style-clear").click();
-    await page.locator('[data-testid="style-summary"]', { hasText: "Writing preferences: none" }).waitFor({ timeout: 5000 });
+    // the preferences are gone from the closed line; the guide, which is still sent, stays named there
+    await page.locator('[data-testid="style-summary"]', { hasText: /^Writing preferences: your voice guide$/ }).waitFor({ timeout: 5000 });
     assert.equal(await status(), "Voice guide: saved, sent with every request", "Clear preferences does not touch the guide");
     assert.equal(stored(), "Write like a neighbor. Short lines.");
 
@@ -153,7 +154,7 @@ describe("writing preferences", () => {
       assert.equal(await box.isDisabled(), true);
       finish();
       if (status === 503) await page.getByText("Could not save that. Try again.").waitFor();
-      else await T(page, "style-summary").filter({ hasText: "none" }).waitFor();
+      else await T(page, "style-summary").filter({ hasNotText: "your own words" }).waitFor(); // "none", or only the saved guide of the test above
       assert.equal(await box.isEditable(), true);
       assert.equal(await box.inputValue(), status === 503 ? "My unsaved words" : "");
       await page.close();
