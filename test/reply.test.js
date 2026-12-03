@@ -497,3 +497,361 @@ test("reply with voice_draft from a file (apostrophes, newlines) finishes a voic
   assert.equal(d.status, 0, d.stdout + d.stderr);
   assert.ok(JSON.parse(fs.readFileSync(path.join(STATE, "voice-draft.json"), "utf8")).text.includes("Use short sentences."));
 });
+
+// ---- noted: a comment that needs no change ---------------------------------------------------------------------------------
+const { notedNoteOk, userText } = await import("../src/sanitize.js");
+const http = await import("node:http");
+const resultsFile = (results) => {
+  const f = path.join(root, `res-${++n}.json`);
+  fs.writeFileSync(f, JSON.stringify({ summary: "s", results }));
+  return f;
+};
+const done = (d, results) => cli(["done", d.file, "--results", resultsFile(results), "--lease", d.ticket], { env: d.env });
+const unknownResults = (d) => d.s.activity[0].flags.filter((f) => f.code === "unknown_result").map((f) => f.comment_id);
+// while the agent holds a batch, the person saves a new draft
+const draftWhileHeld = (d, id) => srv.sessions.setDraft(d.s.key, { comments: [...d.s.comments.map((c) => ({ id: c.id, kind: c.kind, text: c.text, anchor: c.anchor })), docxComment(id, 5, P5, "later")], note: "" });
+
+test("planReplies: noted is one mode with a required note and no ops; it is neither done nor declined", () => {
+  const batch = buildBatch({ file: "/x.docx", format: "docx", baseSha: "a".repeat(64), note: "", comments: [{ id: "c1", kind: "element", text: "this version wins", anchor: { location: { blockPath: [0] }, paraText: "A" } }], edits: [], units: [] });
+  const codes = (r) => planReplies(batch, { replies: [r] }).errors.map((e) => e.code);
+  const ok = planReplies(batch, { replies: [{ comment: "c1", noted: true, note: "Kept as it is." }] });
+  assert.deepEqual(ok.errors, []);
+  assert.deepEqual(ok.ops, []);
+  assert.equal(ok.replies[0].noted, true);
+  assert.equal(ok.replies[0].decline, false);
+  for (const note of [undefined, "", "  \n", "​⁠", "‮⁦", " ".repeat(1001), 5]) assert.deepEqual(codes({ comment: "c1", noted: true, ...(note === undefined ? {} : { note }) }), ["bad_reply"], JSON.stringify(note));
+  assert.deepEqual(codes({ comment: "c1", noted: false, note: "x" }), ["bad_reply"]);
+  assert.deepEqual(codes({ comment: "c1", noted: true, note: "x", decline: true }), ["bad_reply"], "one mode only");
+  assert.deepEqual(codes({ comment: "c1", noted: true, note: "x", find: "a", replace: "b" }), ["bad_reply"]);
+});
+
+// N4: the one check of planner and done, on the part of the note done keeps (userText(note, 1000)), before any truncation marker
+test("noted: the note must have a visible character in the part done keeps, judged before the truncation marker", () => {
+  for (const bad of [" ".repeat(1001), `${" ".repeat(1000)}x`, "​", "⁠﻿", "‮⁦", "\t\n", 5, true, {}, ["x"], null, undefined]) assert.equal(notedNoteOk(bad), false, JSON.stringify(bad));
+  for (const good of [`${" ".repeat(999)}x`, "x", "5", "!", "é", "OK…[truncated]"]) assert.equal(notedNoteOk(good), true, JSON.stringify(good));
+  // " ".repeat(1001) is kept by done as 1,000 spaces plus the marker, which has letters: the check looks before the marker
+  assert.match(userText(" ".repeat(1001), 1000), /truncated/);
+});
+
+test("reply: noted finishes a comment with nothing written for it; the run counts it; Revert makes it a draft again", { skip: SKIP }, async () => {
+  const d = await deliver("sample.docx", [docxComment("c1", 3, P3), docxComment("c2", 4, P4), docxComment("c3", 5, P5)]);
+  const r = await reply(d, { replies: [{ comment: "c1", noted: true, note: "Agreed, this version stays." }, { comment: "c2", find: "Two", replace: "Three" }, { comment: "c3", decline: true, note: "No." }] });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual([r.json.applied, r.json.declined, r.json.noted, r.json.asked], [["c2"], ["c3"], ["c1"], []]);
+  assert.deepEqual(r.json.flags.filter((f) => f.code === "unknown_result"), []);
+  const t = texts(d.file);
+  assert.ok(t.includes(P3) && t.includes("Three new regions launched") && t.includes(P5));
+  assert.deepEqual(d.s.comments.map((c) => [c.id, c.status, c.result]), [["c1", "noted", "Agreed, this version stays."], ["c2", "done", 'Replaced "Two" with "Three".'], ["c3", "declined", "No."]]);
+  const entry = d.s.activity[0];
+  assert.equal(entry.summary, "1 changed, 1 declined, 1 noted");
+  srv.sessions.revert(d.s.key, entry.id);
+  assert.equal(d.s.comments.find((c) => c.id === "c1").status, "draft", "a noted comment of a reverted run is a draft again");
+});
+
+test("reply: noted with a write that no changed comment accounts for says Changed the file, never as your note asked", { skip: SKIP }, async () => {
+  const d = await deliver("sample.docx", [docxComment("c1", 3, P3)]);
+  const r = await reply(d, { replies: [{ comment: "c1", noted: true, note: "Fine." }], ops: [{ op: "replace_all_text", find: "Quarterly", replace: "Annual", expect: { count: 1 } }] });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(r.json.changed, true);
+  assert.deepEqual(r.json.applied, []);
+  assert.equal(d.s.activity[0].summary, "1 noted. Changed the file.");
+});
+
+test("done --results takes noted (nothing written), and refuses a noted with no visible note: unknown_result, the comment unchanged", { skip: SKIP }, async () => {
+  const d = await deliver("sample.docx", [docxComment("c1", 3, P3)]);
+  const before = bytesOf(d.file);
+  const r = await done(d, [{ comment_id: "c1", status: "noted", note: "Fine as it is." }]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual([d.s.comments[0].status, d.s.comments[0].result], ["noted", "Fine as it is."]);
+  assert.deepEqual(unknownResults(d), []);
+  assert.ok(bytesOf(d.file).equals(before));
+  for (const note of [undefined, "", "   ", "​", "‮⁦", " ".repeat(1001), 5, { a: "x" }]) {
+    const e = await deliver("sample.docx", [docxComment("c1", 3, P3)]);
+    const x = await done(e, [{ comment_id: "c1", status: "noted", ...(note === undefined ? {} : { note }) }]);
+    assert.equal(x.status, 0, x.stdout + x.stderr);
+    assert.equal(e.s.comments[0].status, "sent", JSON.stringify(note));
+    assert.deepEqual(unknownResults(e), ["c1"], JSON.stringify(note));
+  }
+});
+
+test("done --results: noted only for a comment of THIS batch; a draft saved meanwhile stays a draft and goes with the next Send", { skip: SKIP }, async () => {
+  const d = await deliver("sample.docx", [docxComment("c1", 3, P3)]);
+  draftWhileHeld(d, "cB");
+  const draft = structuredClone(d.s.comments.find((c) => c.id === "cB"));
+  assert.equal(draft.status, "draft");
+  const r = await done(d, [{ comment_id: "c1", status: "noted", note: "Fine." }, { comment_id: "cB", status: "noted", note: "Fine." }]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(d.s.comments.find((c) => c.id === "c1").status, "noted");
+  assert.deepEqual(d.s.comments.find((c) => c.id === "cB"), draft, "the draft is left exactly as it was");
+  assert.deepEqual(unknownResults(d), ["cB"]);
+  const poll = srv.sessions.poll(d.s.key, { holder: d.holder });
+  srv.sessions.send(d.s.key, { baseSha: d.s.baseSha, comments: d.s.comments.filter((c) => c.status === "draft").map((c) => ({ id: c.id, kind: c.kind, text: c.text, anchor: c.anchor })), note: "" });
+  assert.deepEqual((await poll.promise).instructions.comments.map((c) => c.id), ["cB"]);
+  srv.sessions.takeBack(d.s.key);
+});
+
+// pinned: done and declined for a comment outside the batch keep the released behavior (the id is looked up across the session)
+test("done --results: done and declined for a draft outside the batch behave as released (pinned)", { skip: SKIP }, async () => {
+  for (const status of ["done", "declined"]) {
+    const d = await deliver("sample.docx", [docxComment("c1", 3, P3)]);
+    draftWhileHeld(d, "cB");
+    const r = await done(d, [{ comment_id: "c1", status: "declined", note: "No." }, { comment_id: "cB", status, note: "x" }]);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(d.s.comments.map((c) => [c.id, c.status, c.result]), [["c1", "declined", "No."], ["cB", status, "x"]], status);
+    assert.deepEqual(unknownResults(d), [], status);
+    assert.deepEqual(d.s.activity[0].results.map((x) => x.status), ["declined", status]);
+  }
+});
+
+test("done --results: noted counts only as the one result for its comment in the whole list (past 1,000 entries every noted is refused)", { skip: SKIP }, async () => {
+  // a question asked, then noted: the question stays open
+  const d = await deliver("sample.docx", [docxComment("c1", 3, P3)]);
+  await done(d, [{ comment_id: "c1", status: "asked", ask: "Which one?", options: ["The first", "The second"] }, { comment_id: "c1", status: "noted", note: "Fine." }]);
+  assert.equal(d.s.comments[0].status, "asked");
+  assert.deepEqual(unknownResults(d), ["c1"]);
+  // a second result for the comment past entry 1,000 (done reads the first 1,000)
+  const filler = Array.from({ length: 999 }, (_, i) => ({ comment_id: `x${i}`, status: "declined", note: "x" }));
+  const e = await deliver("sample.docx", [docxComment("c1", 3, P3)]);
+  await done(e, [{ comment_id: "c1", status: "noted", note: "Fine." }, ...filler, { comment_id: "c1", status: "done", note: "x" }]);
+  assert.notEqual(e.s.comments[0].status, "noted");
+  assert.ok(unknownResults(e).includes("c1"));
+  // more than 1,000 entries: every noted is refused, even one named once
+  const f = await deliver("sample.docx", [docxComment("c1", 3, P3)]);
+  await done(f, [{ comment_id: "c1", status: "noted", note: "Fine." }, ...filler, { comment_id: "y", status: "declined", note: "x" }]);
+  assert.notEqual(f.s.comments[0].status, "noted");
+  assert.ok(unknownResults(f).includes("c1"));
+  // pinned: 1,000 entries exactly, one noted: kept
+  const g = await deliver("sample.docx", [docxComment("c1", 3, P3)]);
+  await done(g, [{ comment_id: "c1", status: "noted", note: "Fine." }, ...filler]);
+  assert.equal(g.s.comments[0].status, "noted");
+});
+
+// N1: the server says what it can do (GET /health caps); the protocol number stays 15, so an older 1.0.4 server stays running
+test("GET /health advertises the noted capability; the protocol number is unchanged", async () => {
+  const { SERVER_PROTOCOL } = await import("../src/constants.js");
+  assert.equal(SERVER_PROTOCOL, 15);
+  const body = await new Promise((resolve, reject) => http.get({ socketPath: path.join(STATE, "s.sock"), path: "/health" }, (res) => {
+    let t = "";
+    res.on("data", (c) => (t += c));
+    res.on("end", () => resolve(JSON.parse(t)));
+  }).on("error", reject));
+  assert.equal(body.protocol, 15);
+  assert.deepEqual(body.caps, ["noted"]);
+});
+
+/** A stand-in for a running 1.0.4 server: protocol 15, no caps; every request is recorded. `o.batch` says what /cli/batch answers. */
+async function oldServer() {
+  const { SERVER_PROTOCOL } = await import("../src/constants.js");
+  const dir = fs.mkdtempSync(path.join(root, "old-"));
+  const seen = [];
+  const o = { seen, batch: "held" };
+  const s = http.createServer((req, res) => {
+    seen.push(`${req.method} ${req.url.split("?")[0]}`);
+    const p = req.url.split("?")[0];
+    if (p === "/health") return res.end(JSON.stringify({ ok: true, pid: process.pid, protocol: SERVER_PROTOCOL, sessions: 1 }));
+    if (p === "/cli/batch-file") return res.end(JSON.stringify({ file: fs.realpathSync(path.join(dir, "a.docx")) }));
+    if (p === "/cli/batch" && o.batch === "held") return res.end(JSON.stringify({ batch: { batch_id: TICKET.split(":")[0], format: "docx", instructions: { comments: [] } } }));
+    if (p === "/cli/batch") return (res.statusCode = 409), res.end(JSON.stringify({ error: "stale", code: o.batch }));
+    if (p === "/cli/status") return res.end(JSON.stringify({ state: "working", delivered_batch: TICKET.split(":")[0] }));
+    if (p === "/cli/done") return res.end(JSON.stringify({ ok: true, flags: [] }));
+    res.statusCode = 404;
+    res.end("{}");
+  });
+  await new Promise((resolve, reject) => s.once("error", reject).listen(path.join(dir, "s.sock"), resolve));
+  o.file = path.join(dir, "a.docx");
+  fs.writeFileSync(o.file, docxBytes(["One"]));
+  o.run = (args) => cli(args, { env: { ONIONSKIN_STATE_DIR: dir, ONIONSKIN_HOLDER: "H" } });
+  o.close = () => new Promise((r) => s.close(r));
+  return o;
+}
+const OLD_SERVER = /The running Onionskin is older than this command/;
+const TICKET = `b_${"1".repeat(12)}:${"2".repeat(16)}`;
+const WRITES = ["POST /cli/agent-write", "POST /cli/apply-report", "POST /cli/done", "POST /cli/commit"];
+
+test("new CLI, older server: reply with any noted is refused after the ticket is checked and before anything is applied or written; other replies go on", async () => {
+  const o = await oldServer();
+  try {
+    const r = await o.run(["reply", o.file, "--lease", TICKET, "--json", JSON.stringify({ replies: [{ comment: "c1", find: "a", replace: "b" }, { comment: "c2", noted: true, note: "Fine." }] })]);
+    assert.equal(r.status, 5, r.stdout + r.stderr);
+    assert.match(r.json.error, OLD_SERVER);
+    assert.match(r.json.error, /onionskin stop/);
+    assert.equal(r.json.lease_kept, true);
+    assert.equal(r.json.code, "server_too_old");
+    assert.deepEqual([...new Set(o.seen)].sort(), ["GET /cli/batch", "GET /health"], "the ticket checked, then refused: no write, no done");
+    // the skill's main form: no file, the ticket names it
+    o.seen.length = 0;
+    const nf = await o.run(["reply", "--lease", TICKET, "--json", JSON.stringify({ replies: [{ comment: "c2", noted: true, note: "Fine." }] })]);
+    assert.equal(nf.json?.code, "server_too_old", nf.stdout + nf.stderr);
+    assert.ok(!o.seen.some((x) => WRITES.includes(x)), o.seen.join(", "));
+    // the same CLI without noted goes on as released (the stand-in hands out an empty batch: the reply is planned against it)
+    o.seen.length = 0;
+    const p = await o.run(["reply", o.file, "--lease", TICKET, "--json", JSON.stringify({ replies: [{ comment: "c1", decline: true, note: "No." }] })]);
+    assert.equal(p.json.problems?.[0]?.code, "unknown_comment", p.stdout);
+  } finally {
+    await o.close();
+  }
+});
+
+// F2: a batch taken back (or handed on, or a foreign file) is said first, in the released words, never "the batch is still yours"
+test("new CLI, older server: a noted reply on a ticket that is no longer the delivery gets the released refusal, not server_too_old", async () => {
+  const o = await oldServer();
+  try {
+    for (const [code, want] of [["no_batch", "no_batch"], ["stale_batch", "stale_batch"], ["not_your_file", "not_your_file"]]) {
+      o.batch = code;
+      const r = await o.run(["reply", o.file, "--lease", TICKET, "--json", JSON.stringify({ replies: [{ comment: "c2", noted: true, note: "Fine." }] })]);
+      assert.equal(r.json?.code, want, r.stdout + r.stderr);
+      assert.doesNotMatch(r.stdout, /still yours/);
+    }
+  } finally {
+    await o.close();
+  }
+});
+
+test("new CLI, older server: done --results with a noted result is refused before it is posted, with code server_too_old; done and declined are posted as released", async () => {
+  const o = await oldServer();
+  try {
+    const rf = resultsFile([{ comment_id: "c1", status: "declined", note: "No." }, { comment_id: "c2", status: "noted", note: "Fine." }]);
+    const r = await o.run(["done", o.file, "--results", rf, "--lease", TICKET]);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, OLD_SERVER);
+    assert.equal(r.json?.code, "server_too_old", r.stdout);
+    assert.equal(r.json?.ok, false);
+    assert.doesNotMatch(r.stdout, /still yours/, "done has not checked the ticket: it says nothing about whose batch it is");
+    assert.ok(!o.seen.includes("POST /cli/done"), o.seen.join(", "));
+    assert.equal(o.seen.filter((x) => x === "GET /health").length, 1, "the health answer done always fetched decides it: no second request");
+    o.seen.length = 0;
+    const ok = await o.run(["done", o.file, "--results", resultsFile([{ comment_id: "c1", status: "declined", note: "No." }]), "--lease", TICKET]);
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    assert.ok(o.seen.includes("POST /cli/done"));
+  } finally {
+    await o.close();
+  }
+});
+
+/**
+ * A proxy in front of the real server on its own socket: every request is passed through, except that /health requests past the first
+ * `allow` are cut (the connection dropped), as a busy or restarting server can do. Counts the /health requests.
+ */
+async function healthProxy(allow = Infinity) {
+  const dir = fs.mkdtempSync(path.join(root, "px-"));
+  const px = { health: 0, allow };
+  const s = http.createServer((req, res) => {
+    if (req.url.split("?")[0] === "/health" && ++px.health > px.allow) return req.socket.destroy();
+    const up = http.request({ socketPath: path.join(STATE, "s.sock"), method: req.method, path: req.url, headers: req.headers }, (u) => {
+      res.writeHead(u.statusCode, u.headers);
+      u.pipe(res);
+    });
+    up.on("error", () => req.socket.destroy());
+    req.pipe(up);
+  });
+  await new Promise((resolve, reject) => s.once("error", reject).listen(path.join(dir, "s.sock"), resolve));
+  px.dir = dir;
+  px.close = () => new Promise((r) => s.close(r));
+  return px;
+}
+
+// F1: a reply decides the capability once, from the health answer it already fetched; its finish step asks nothing more, so a mixed reply
+// makes exactly the requests a released edit-and-decline reply makes, and a lost extra answer cannot strand a write
+test("reply: a mixed edit-and-noted reply makes no /health request a released edit-and-decline reply does not make", { skip: SKIP }, async () => {
+  const count = async (second) => {
+    const d = await deliver("sample.docx", [docxComment("c1", 3, P3), docxComment("c2", 4, P4)]);
+    const px = await healthProxy();
+    try {
+      const r = await cli(["reply", d.file, "--lease", d.ticket, "--json", JSON.stringify({ replies: [{ comment: "c1", find: "24%", replace: "40%" }, second] })], { env: { ...d.env, ONIONSKIN_STATE_DIR: px.dir } });
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      return px.health;
+    } finally {
+      await px.close();
+    }
+  };
+  const released = await count({ comment: "c2", decline: true, note: "No." });
+  assert.equal(await count({ comment: "c2", noted: true, note: "Fine." }), released);
+  // and with every /health past those cut, the mixed reply still finishes: the edit is in, the cards are answered
+  const d = await deliver("sample.docx", [docxComment("c1", 3, P3), docxComment("c2", 4, P4)]);
+  const px = await healthProxy(released);
+  try {
+    const r = await cli(["reply", d.file, "--lease", d.ticket, "--json", JSON.stringify({ replies: [{ comment: "c1", find: "24%", replace: "40%" }, { comment: "c2", noted: true, note: "Fine." }] })], { env: { ...d.env, ONIONSKIN_STATE_DIR: px.dir } });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.doesNotMatch(r.stdout, /changed nothing/);
+    assert.deepEqual(d.s.comments.map((c) => c.status), ["done", "noted"]);
+  } finally {
+    await px.close();
+  }
+});
+
+// F3: a 1.0.4 CLI's poll (no caps) gets the released instructions; the new CLI's poll says it takes noted and gets the noted wording
+const RELEASED_RULE = "Report one result per comment id (`done` or `declined` plus a short note), then run the done command. ";
+const RELEASED_COMPACT = "(as before: one reply per comment: find+replace | text | set | ops | decline; note only when needed)";
+const pollSocket = (query) => new Promise((resolve, reject) => http.get({ socketPath: path.join(STATE, "s.sock"), path: `/cli/poll?${query}` }, (res) => {
+  let t = "";
+  res.on("data", (c) => (t += c));
+  res.on("end", () => resolve(JSON.parse(t)));
+}).on("error", reject));
+test("a poll that does not say it takes noted (a 1.0.4 CLI) gets the released instructions; the new CLI's poll gets the noted wording", { skip: SKIP }, async () => {
+  for (const caps of ["", "&caps=noted"]) {
+    const file = sample("sample.docx");
+    const s = srv.sessions.open(file);
+    const holder = `HP${++n}`;
+    const first = pollSocket(`file=${encodeURIComponent(file)}&holder=${holder}${caps}`);
+    await new Promise((r) => setTimeout(r, 300));
+    srv.sessions.send(s.key, { baseSha: s.baseSha, comments: [docxComment("c1", 3, P3)], note: "" });
+    const b = await first;
+    assert.ok(b.agent_rules[3].startsWith(caps ? "Report one result per comment id (`done`, `declined` or `noted`" : RELEASED_RULE), b.agent_rules[3]);
+    if (caps) assert.match(b.next_step, /"noted"/);
+    else assert.match(b.next_step, /status "done" or "declined"; see the skill/);
+    // the second batch to the same holder: compact
+    const d = { file, ticket: b.lease_ticket, env: { ONIONSKIN_HOLDER: holder } };
+    await done(d, [{ comment_id: "c1", status: "declined", note: "No." }]);
+    const second = pollSocket(`file=${encodeURIComponent(file)}&holder=${holder}&ack=1&compact=1${caps}`);
+    await new Promise((r) => setTimeout(r, 300));
+    srv.sessions.send(s.key, { baseSha: s.baseSha, comments: [docxComment("c2", 4, P4)], note: "" });
+    const c = await second;
+    assert.equal(c.compact, true);
+    if (caps) assert.match(c.next_step, /noted \(with a note\) \| decline/);
+    else assert.ok(c.next_step.endsWith(RELEASED_COMPACT), c.next_step);
+    srv.sessions.takeBack(s.key);
+  }
+  // the CLI's own poll says it takes noted
+  const d = await deliver("sample.docx", [docxComment("c1", 3, P3)], "HQ");
+  srv.sessions.takeBack(d.s.key);
+  const poll = cli(["poll", d.file, "--timeout", "20"], { env: { ONIONSKIN_HOLDER: "HQ" } });
+  await new Promise((r) => setTimeout(r, 1500));
+  srv.sessions.send(d.s.key, { baseSha: d.s.baseSha, comments: [docxComment("c9", 4, P4)], note: "" });
+  const out = await poll;
+  assert.match(JSON.parse(out.stdout).agent_rules[3], /`noted`/, out.stdout);
+  srv.sessions.takeBack(d.s.key);
+});
+
+// N7 and F6: the agent is told when to use noted and when decline; nothing a Markdown batch, a Markdown reply's errors or the background
+// agent of a Markdown file reads offers noted
+test("agent text: noted for a comment that needs no change, decline only for what it will not or cannot do; Markdown is never offered noted", async () => {
+  const { backgroundPrompt } = await import("../src/agent-prompt.js");
+  const { AGENT_RULES, compactBatch, forClient } = await import("../src/batch.js");
+  const p = backgroundPrompt({ file: "/x/a.docx", workDir: "/w", timeout: 590 });
+  assert.match(p, /needs no change.*noted/s);
+  assert.doesNotMatch(p, /Answer each comment with `text`/);
+  assert.match(p, /comment that needs a change/);
+  // the background agent of a Markdown file: no noted anywhere
+  assert.doesNotMatch(backgroundPrompt({ file: "/x/a.md", workDir: "/w", timeout: 590 }), /noted/);
+  assert.ok(AGENT_RULES[3].startsWith(RELEASED_RULE), "the stored batch carries the released rule");
+  const b = buildBatch({ file: "/x.docx", format: "docx", baseSha: "a".repeat(64), note: "", comments: [], edits: [] });
+  const nb = forClient(b, { noted: true });
+  assert.match(nb.agent_rules.join("\n"), /`noted`/);
+  assert.match(nb.next_step, /"noted"/);
+  assert.match(compactBatch(b, { file: "/x.docx", ticket: "t", lease: {}, noted: true }).next_step, /noted \(with a note\) \| decline/);
+  // a Markdown batch: the client capability changes nothing
+  const md = buildBatch({ file: "/x.md", format: "markdown", baseSha: "a".repeat(64), note: "", comments: [], edits: [], mdText: "x\n" });
+  assert.deepEqual(forClient(md, { noted: true }), md);
+  assert.match(md.next_step, /status "done" or "declined"; see the skill/);
+  assert.ok(compactBatch(md, { file: "/x.md", ticket: "t", lease: {}, noted: true }).next_step.endsWith(RELEASED_COMPACT));
+  // a Markdown reply with no mode or two modes: the fix lists the released modes only
+  const mdb = { ...md, instructions: { ...md.instructions, comments: [{ id: "c1", anchor_id: "a1", reply_with: "text_or_ops" }] } };
+  for (const r of [{ comment: "c1" }, { comment: "c1", text: "x", decline: true }]) {
+    const e = planReplies(mdb, { replies: [r] }).errors[0];
+    assert.doesNotMatch(e.reason, /noted/, e.reason);
+  }
+  assert.match(planReplies(b.format === "docx" ? { ...b, instructions: { ...b.instructions, comments: [{ id: "c1", anchor_id: "a1" }] } } : b, { replies: [{ comment: "c1" }] }).errors[0].reason, /noted/);
+  const skill = fs.readFileSync(path.join(repo, "skills", "onionskin", "SKILL.md"), "utf8");
+  assert.match(skill, /"noted":true/);
+  assert.match(skill, /only when you will not or cannot/);
+});

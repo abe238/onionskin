@@ -124,5 +124,5 @@ export function placeRanges(paras, place) {
   }
 }
 
-/** The "Done" / "Declined" word for an answered comment. */
-export const statusText = (s) => (s === "declined" ? "Declined" : "Done");
+/** The "Done" / "Declined" / "Noted" word for an answered comment. */
+export const statusText = (s) => (s === "declined" ? "Declined" : s === "noted" ? "Noted" : "Done");

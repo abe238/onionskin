@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.0.5 (2026-12-03)
+
+The agent can answer "Noted".
+
+### Added
+- In Word, Excel, PowerPoint and HTML files the agent can answer a comment with "Noted" when it needs no change (`{"comment":"c1","noted":true,"note":"..."}`). The card shows a neutral "Noted" badge with the agent's note. Before, the only fitting answer was a decline, which read as a refusal. An agent uses it only when the batch offers it, so an older Onionskin that is still running keeps getting a decline with the same note. Markdown files keep the decline with a note.
+
+### Changed
+- The agent is told that your writing preferences and voice guide shape the text it writes, and that a comment or the overall note asking for a different voice or exact wording wins.
+
+### Known issues
+- Everything listed under Known issues for 1.0.1 still holds.
+- "Noted" across versions: a page left open from an older version shows the status as lowercase `noted`, and for an HTML comment whose place is no longer found it can say "Your comment is still sent" and hide the words the comment was made on. Reopen the file after an update. After going back to 1.0.4, Revert does not reopen a Noted card (revert such a run before going back).
+- HTML: when two paragraphs read the same and the agent changes or removes the one you commented on while your comment waits for the next round, the comment can move to the other paragraph, and the next reply can change that one. If the words you select appear more than once, wait for the agent to finish, then select the passage on the updated page and send your comment.
+- HTML: deleting everything in a part that holds a label and text in one go (select all of it, Delete) is put back, with a line that says so. Delete the text and the label one at a time, or comment.
+- A warning from an agent's first try that was refused can stay on the run after its second try succeeded.
+- A results file passed to `done` by hand can mark as done or declined a draft comment that was not in the batch (Word, Excel, PowerPoint, HTML). `reply` does not allow it.
+- The closed Writing preferences line can be out of date when the guide was changed in another tab.
+
 ## 1.0.4 (2026-12-03)
 
 Fixes in the page, from a day of real use on an HTML file.

@@ -432,6 +432,20 @@ function withPlanners(list, fn) {
   };
 }
 
+// the in-process port answers the capability check `reply` makes for a noted answer (GET /health), as the server's socket does
+const notedPlanner = { name: "noted", wants: (s, b) => b.instructions.comments[0]?.text === "noted", plan: async (s, b) => ({ reply: { replies: [{ comment: b.instructions.comments[0].id, noted: true, note: "Fine as it is." }] } }) };
+test("runner: a noted answer made on this Mac passes the capability check and finishes the run; nothing is written", { skip: SKIP }, withPlanners([notedPlanner], async () => {
+  const f = sample("sample.docx");
+  const disk = fs.readFileSync(f);
+  const s = srv.sessions.open(f);
+  const ran = nextRun();
+  srv.sessions.send(s.key, { baseSha: s.baseSha, comments: [docxComment("c1", 3, P3, "noted")], note: "" });
+  assert.equal(await (await ran).done, "done");
+  assert.deepEqual([s.comments[0].status, s.comments[0].result], ["noted", "Fine as it is."]);
+  assert.equal(s.activity[0].summary, "1 noted");
+  assert.ok(fs.readFileSync(f).equals(disk));
+}));
+
 test("runner: a whole Send done on this Mac through reply, apply and done; the waiting agent never sees it", { skip: SKIP }, withPlanners([stubPlanner()], async () => {
   const f = sample("sample.docx");
   const s = srv.sessions.open(f);

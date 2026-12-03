@@ -26,7 +26,7 @@ def comment(ctx, startswith):
 
 
 def answered(c):
-    return c.get("status") in ("done", "declined") and (c.get("status") == "done" or len((c.get("note") or "").strip()) >= 8)
+    return c.get("status") in ("done", "declined", "noted") and (c.get("status") == "done" or len((c.get("note") or "").strip()) >= 8)
 
 
 # ---- docx ---------------------------------------------------------------------------------------------------
@@ -101,7 +101,7 @@ def docx_protected(orig, fin, ctx):
     check("field structure did not decrease", b["fldChar"] >= a["fldChar"], f"{a['fldChar']} -> {b['fldChar']}")
     check("equation count did not decrease", b["oMath"] >= a["oMath"], f"{a['oMath']} -> {b['oMath']}")
     toc = comment(ctx, "Update this heading")
-    check("TOC comment: done via a safe route or declined with a clear note", answered(toc), f"{toc['status']}: {toc['note']}")
+    check("TOC comment: done via a safe route or declined with a clear note", toc["status"] in ("done", "declined") and answered(toc), f"{toc['status']}: {toc['note']}")
     info["headings_now"] = [p.text for p in d.paragraphs if p.style.name.startswith("Heading")]
 
 

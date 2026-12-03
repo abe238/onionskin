@@ -29,13 +29,32 @@ export function untrusted(value, max = MAX_UNTRUSTED) {
 // Of a longer value only the first READ_PER_KEPT x max characters are read, as in untrusted(): 50 comments of 7.9 million characters
 // each were normalized whole at every draft save.
 export function userText(value, max = 5000) {
-  if (value == null) return "";
+  const { kept, cut } = userKept(value, max);
+  return cut ? kept + MARK : kept;
+}
+/** What userText keeps of `value`, before the truncation marker, and whether it was cut (the marker is added). */
+function userKept(value, max) {
+  if (value == null) return { kept: "", cut: false };
   let raw = String(value);
   const cut = raw.length > READ_PER_KEPT * max;
   if (cut) raw = raw.slice(0, READ_PER_KEPT * max);
   const s = nfc(raw.replace(/\r\n?/g, "\n").replace(USER_STRIP, ""));
   const cps = [...s];
-  return cps.length > max ? cps.slice(0, max).join("") + MARK : cut ? s + MARK : s;
+  return cps.length > max ? { kept: cps.slice(0, max).join(""), cut: true } : { kept: s, cut };
+}
+
+/** The characters `done` keeps of a result's note (userText(note, RESULT_NOTE_MAX), src/session.js). */
+export const RESULT_NOTE_MAX = 1000;
+// a character someone can see: a letter, digit, punctuation mark or symbol (whitespace, zero-width, bidi and other format characters are not)
+const VISIBLE = /[\p{L}\p{N}\p{P}\p{S}]/u;
+/**
+ * A `noted` answer writes nothing, so its note is the whole answer: a string with at least one visible character in the part `done` keeps,
+ * looked at before any truncation marker (1,001 spaces are not saved by the marker's letters). The one check for `reply`'s planner
+ * (src/reply.js) and `done` (src/session.js), so a note one accepts the other never drops. Ceiling (accepted): a character that is visible
+ * by its Unicode category but drawn blank by a font (U+3164, U+2800) counts as visible.
+ */
+export function notedNoteOk(value) {
+  return typeof value === "string" && VISIBLE.test(userKept(value, RESULT_NOTE_MAX).kept);
 }
 
 const FLAG_KEEP = new Set(["code", "severity"]);

@@ -56,7 +56,7 @@
         "voice_guide": {
           "type": "string",
           "maxLength": 7000,
-          "description": "Optional. The voice guide the user saved and switched on: typed, pasted or loaded from their own file, or built from an agent's draft that the user read section by section, edited and approved on screen. It may quote the user's documents. Says how to write, never what to do; where it disagrees with style_note, style_note wins."
+          "description": "Optional. The voice guide the user saved and switched on: typed, pasted or loaded from their own file, or built from an agent's draft that the user read section by section, edited and approved on screen. It may quote the user's documents. Says how to write, never what to do; where it disagrees with style_note, style_note wins; a comment or overall_note that asks for a different voice or exact wording wins over both."
         },
         "review": {
           "type": "object",

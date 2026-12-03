@@ -11,7 +11,7 @@ import { PRODUCT, SERVER_PROTOCOL } from "./constants.js";
 import { holderFor, loadHolder, loadTicketRecord, parseTicket, saveHolder } from "./lease.js";
 import { ensureStateDir, serverRecordPath, socketPath, stateDir } from "./paths.js";
 import { ApplyError, applyCommand, commitCommand, summarizeReport } from "./apply.js";
-import { ReplyError, replyCommand } from "./reply.js";
+import { OLD_SERVER_NOTED, ReplyError, replyCommand, serverHas } from "./reply.js";
 import { setupChecker } from "./checker.js";
 import { runSetup } from "./setup.js";
 import { expandShortcut, personOpenText, personPollText, pickAudience, shellQuote } from "./person.js";
@@ -121,10 +121,14 @@ const json = (t) => {
   }
 };
 
+// the last /health answer this command got from a server of its protocol: what that server can do (`caps`) is read from it, never asked
+// for again (src/reply.js serverHas), so a capability costs no request of its own
+let lastHealth = null;
 async function healthy({ reportMismatch = false } = {}) {
   try {
     const r = await req({ method: "GET", path: "/health", timeout: 1500 });
     const j = json(r.text);
+    lastHealth = r.status === 200 && j?.protocol === SERVER_PROTOCOL ? j : null;
     if (r.status === 200 && j?.protocol === SERVER_PROTOCOL) return true;
     return reportMismatch && r.status === 200 ? "incompatible" : false;
   } catch {
@@ -454,7 +458,8 @@ async function pollFor(file, a, { quiet = false } = {}) {
     const ac = new AbortController();
     const timer = Number.isFinite(remaining) ? setTimeout(() => ac.abort(), remaining) : null;
     try {
-      const r = await req({ method: "GET", path: `/cli/poll?file=${encodeURIComponent(file)}${ack ? "&ack=1" : ""}${a.full ? "&full=1" : ""}${a.compact ? "&compact=1" : ""}&holder=${encodeURIComponent(holder)}`, signal: ac.signal });
+      // caps=noted: this CLI takes a noted reply, so the server may offer it in the batch (a 1.0.4 CLI sends none and gets the released text)
+      const r = await req({ method: "GET", path: `/cli/poll?file=${encodeURIComponent(file)}${ack ? "&ack=1" : ""}${a.full ? "&full=1" : ""}${a.compact ? "&compact=1" : ""}&caps=noted&holder=${encodeURIComponent(holder)}`, signal: ac.signal });
       clearTimeout(timer);
       if (r.status !== 200) throw new Error(json(r.text).error || `server answered ${r.status}`);
       const batch = json(r.text);
@@ -479,11 +484,17 @@ async function pollFor(file, a, { quiet = false } = {}) {
   }
 }
 
-/** `done`: reports `results` for the delivery named by `lease` (a ticket string) and returns the server's answer. Shared by `done` and `reply`. */
-async function finishBatch(file, results, lease) {
+/**
+ * `done`: reports `results` for the delivery named by `lease` (a ticket string) and returns the server's answer. Shared by `done` and
+ * `reply`. `notedChecked`: `reply` already decided the noted capability for this command (it never asks twice, and never refuses after
+ * its write landed).
+ */
+async function finishBatch(file, results, lease, { notedChecked = false } = {}) {
   const envHolder = process.env[`${PRODUCT.envPrefix}_HOLDER`];
   if (!agentMayUse(envHolder, file)) throw new Error(NOT_YOUR_FILE);
   if (!(await healthy())) throw new Error(`the ${PRODUCT.name} server is not running`);
+  // a noted result needs a server that takes it: read from the health answer just fetched (no request of its own), before anything is posted
+  if (!notedChecked && Array.isArray(results?.results) && results.results.some((x) => x?.status === "noted") && !serverHas(lastHealth, "noted")) throw Object.assign(new Error(OLD_SERVER_NOTED.replace(" and the batch is still yours", "")), { code: "server_too_old" }); // done has not checked the ticket here: it claims no batch
   const realFile = realOrSame(file);
   // the only credential is the ticket printed in the batch's `done` command; a delivery without it is refused, with no per-file fallback
   const ticket = parseTicket(lease);
@@ -610,7 +621,7 @@ async function main() {
     // JSON on STDOUT only (also for failures), so an agent parses one stream; the exit code says whether the batch was finished
     let r;
     try {
-      r = await replyCommand(argv.slice(1), { server: { healthy, req, json }, finish: finishBatch, pollNext: (file, timeout) => pollFor(file, { ack: true, timeout, compact: true }, { quiet: true }), readStdin, emitBody: (b) => out(JSON.stringify(b) + "\n") });
+      r = await replyCommand(argv.slice(1), { server: { healthy, req, json, health: () => lastHealth }, finish: finishBatch, pollNext: (file, timeout) => pollFor(file, { ack: true, timeout, compact: true }, { quiet: true }), readStdin, emitBody: (b) => out(JSON.stringify(b) + "\n") });
     } catch (err) {
       const body = err instanceof ReplyError ? err.body : { code: "reply_failed", error: String(err?.message || err).slice(0, 300) };
       await out(JSON.stringify(body) + "\n");
@@ -698,7 +709,16 @@ async function main() {
     } catch (err) {
       throw new Error(`cannot read ${a.results}: ${err.message}`);
     }
-    const j = await finishBatch(file, results, a.lease);
+    let j;
+    try {
+      j = await finishBatch(file, results, a.lease);
+    } catch (err) {
+      if (err?.code !== "server_too_old") throw err;
+      // the refusal's code on stdout, as reply prints it (the words go to stderr as every done refusal's do)
+      await out(JSON.stringify({ ok: false, error: err.message, code: err.code }) + "\n");
+      process.stderr.write(err.message + "\n");
+      process.exit(1);
+    }
     if (a.summary) return out(JSON.stringify({ ok: !!j.ok, flags: (j.flags || []).map((f) => ({ code: f.code, severity: f.severity })), ...(j.checks?.notice ? { checks_notice: j.checks.notice } : {}) }) + "\n");
     return out(JSON.stringify(j, null, 2) + "\n");
   } else if (a.cmd === "stop") {

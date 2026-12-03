@@ -263,6 +263,38 @@ test("s4-5 a comment delivered with reply_with decline accepts only a decline, a
   assert.ok(disk(d).equals(d.bytes));
 });
 
+// noted is not for a Markdown file: reply refuses it (the fix says decline with a note), done keeps none (the comment is open again,
+// flagged), and the Markdown texts that say how to answer without a change stay as released
+test("s4-5c noted is refused for a Markdown file, by reply and by done; the released Markdown texts are unchanged", async () => {
+  const { NO_CHANGE } = await import("../src/markdown-file.js");
+  assert.equal(NO_CHANGE, "the new text is the same as the old text, so nothing changes there; to answer without a change, decline the comment with a note");
+  const text = "One plain line of words.\n";
+  const words = "word ".repeat(20_050);
+  for (const [t, m, want] of [[text, () => sourceRange(readMarkdown(text), { startRun: 0, startOffset: 4, endRun: 0, endOffset: 9 }), "text_or_ops"], [`${words}\n`, () => sourceRange(readMarkdown(`${words}\n`), { startRun: 0, startOffset: 0, endRun: 0, endOffset: 100_001 }), "decline"]]) {
+    const d = await deliver(t, (b) => [comment("c1", b, m())]);
+    assert.equal(d.batch.instructions.comments[0].reply_with, want);
+    const r = await reply(d, { summary: "s", replies: [{ comment: "c1", noted: true, note: "Fine as it is." }] });
+    assert.notEqual(r.status, 0, r.stdout);
+    assert.equal(r.json.problems.length, 1, r.stdout);
+    assert.match(r.json.problems[0].fix, /decline the comment with a note/, want);
+    assert.equal(d.s.delivered?.batch.batch_id, d.batch.batch_id, "the batch is still delivered");
+    const rf = path.join(root, `noted-md-${n}.json`);
+    fs.writeFileSync(rf, JSON.stringify({ summary: "s", results: [{ comment_id: "c1", status: "noted", note: "Fine as it is." }] }));
+    const dn = await cli(["done", d.file, "--results", rf, "--lease", d.ticket], { env: d.env });
+    assert.equal(dn.status, 0, dn.stdout + dn.stderr);
+    assert.equal(d.s.comments.find((x) => x.id === "c1").status, "draft", want);
+    assert.deepEqual(d.s.activity[0].flags.filter((f) => f.code === "unknown_result").map((f) => f.comment_id), ["c1"]);
+    assert.ok(disk(d).equals(d.bytes));
+  }
+  // a no-op replacement keeps its released fix, and a change on a decline-only comment keeps its released refusal, word for word
+  const d = await deliver(text, (b) => [comment("c1", b, select(text, "plain"))]);
+  const same = await reply(d, { summary: "s", replies: [{ comment: "c1", text: "plain" }] });
+  assert.equal(same.json.problems[0].fix, "Nothing changes there. To answer without a change, decline the comment with a note.", same.stdout);
+  const e = await deliver(`${words}\n`, (b) => [comment("c1", b, sourceRange(readMarkdown(`${words}\n`), { startRun: 0, startOffset: 0, endRun: 0, endOffset: 100_001 }))]);
+  const ch = await reply(e, { summary: "s", replies: [{ comment: "c1", text: "x" }] });
+  assert.deepEqual(ch.json.problems, [{ comment: "c1", code: "decline_only", reason: "this comment has no exact place in this revision of the file (its reply_with is decline), so it cannot be answered with a change", fix: "decline it with a note; put a change you still want elsewhere in the reply's top-level ops" }], ch.stdout);
+});
+
 test("s4-6 protocol 12, and the contract text names the revision", async () => {
   const { SERVER_PROTOCOL } = await import("../src/constants.js");
   assert.equal(SERVER_PROTOCOL, 15); // slice 9: selection evidence, duplicate ids, state_unconfirmed (was 14)

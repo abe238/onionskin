@@ -431,7 +431,7 @@ export function scanRecording({ recording: r, v0, v1 }, { identity = localIdenti
         const w = `result note ${i + 1}`;
         if (!keysExactly(n, KEYS.note)) return out.push(`${w} must hold exactly: ${KEYS.note.join(", ")}`);
         if (n.n !== i + 1) out.push(`${w} is numbered ${String(n.n).slice(0, 8)}`);
-        if (!["done", "declined"].includes(n.status)) out.push(`${w} status must be done or declined`);
+        if (!["done", "declined", "noted"].includes(n.status)) out.push(`${w} status must be done, declined or noted`);
         str(`${w} text`, n.note, CAPS.note);
       });
   }

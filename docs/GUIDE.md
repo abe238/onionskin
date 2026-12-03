@@ -62,7 +62,7 @@ onionskin poll file.docx                       # blocks until you press Send, th
 onionskin reply --lease <ticket> --then-poll --json '{"replies":[...]}'   # the whole answer in ONE call: edits, finish, then wait for the next batch
 onionskin apply file.docx --ops ops.json --lease <ticket>   # the longer route: the agent's anchored edits, through the engine the browser uses
 onionskin commit file.docx --from copy.docx --lease <ticket>   # edits made to a COPY with another tool, submitted through the same checked write
-onionskin done file.docx --results results.json --lease <ticket>   # one done or declined entry per comment, plus a summary
+onionskin done file.docx --results results.json --lease <ticket>   # one done, declined or noted entry per comment, plus a summary
 onionskin poll file.docx --ack                 # wait for the next round (`reply --then-poll` does this for you)
 ```
 

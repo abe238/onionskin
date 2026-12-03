@@ -17,7 +17,7 @@ const { havePython, skipUnless, VENV_HINT } = await import("../scripts/fixtures.
 const opts = { skip: skipUnless(havePython(), "needs .venv with python-docx", VENV_HINT) };
 const { BuildError, buildDemo, checkBuilt, loadRecording } = await import("../scripts/demo/build.mjs");
 const { serve } = await import("../scripts/demo/serve.mjs");
-const { dateText, findQuote, placeRanges, versionsMatch, workingPlan, workingText } = await import("../web/demo/replay.js");
+const { dateText, findQuote, placeRanges, statusText, versionsMatch, workingPlan, workingText } = await import("../web/demo/replay.js");
 const BUILD = path.join(repo, "scripts", "demo", "build.mjs");
 const sha256 = (b) => crypto.createHash("sha256").update(b).digest("hex");
 
@@ -150,6 +150,12 @@ test("the working state runs at the real speed up to 12 seconds, and is shown in
   assert.deepEqual(workingPlan(undefined), { ms: 0, shortened: false, seconds: 0 });
   assert.equal(workingText(workingPlan(95400)), "Agent working. This replay is shortened.");
   assert.equal(workingText(workingPlan(8000)), "Agent working. This replay runs at the real speed.");
+});
+
+test("an answered comment's word: Done, Declined or Noted", () => {
+  assert.equal(statusText("done"), "Done");
+  assert.equal(statusText("declined"), "Declined");
+  assert.equal(statusText("noted"), "Noted");
 });
 
 test("the run's day is shown as written, never moved by time zone", () => {

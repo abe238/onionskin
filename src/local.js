@@ -17,6 +17,7 @@ import { NOT_YOUR_FILE, agentMayUse, isAgentHolder } from "./agent-detect.js";
 import { HttpError, readChecked } from "./session.js";
 import { runOpsOffThread } from "./offload.js";
 import { LIMITS } from "./agent-runner.js";
+import { SERVER_CAPS } from "./constants.js";
 
 export const LOCAL_HOLDER = "onionskin-local";
 
@@ -137,6 +138,7 @@ function inProcessPort(sessions, key) {
   };
   return {
     healthy: async () => true,
+    health: () => ({ caps: SERVER_CAPS }), // what this server can do (`reply` reads it for a noted answer, src/reply.js serverHas)
     json: (t) => JSON.parse(t),
     checkBytes: (bytes, format) => readChecked(format, bytes), // apply reads the file again: within the readers' caps before the engine
     runOps: runOpsOffThread, // and the engine's work happens in a worker thread with a time limit, never on the server's thread

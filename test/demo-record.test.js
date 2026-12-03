@@ -336,6 +336,16 @@ test("the guards above do not refuse an untouched v1 or plain prose from an agen
   assert.ok(build(withV1(() => {})).recording);
 });
 
+test("a comment the agent answered noted is recorded as noted and passes the scan; an unknown status is still refused", opts, () => {
+  const r = build(variant(({ sess }) => (agentRun(sess).results[1].status = "noted")));
+  assert.deepEqual(r.recording.result.notes.map((x) => x.status), ["done", "noted", "done"]);
+  assert.deepEqual(scanRecording({ recording: r.recording, v0: r.v0, v1: r.v1 }, { identity: ID, test: true }), []);
+  refused(variant(({ sess }) => (agentRun(sess).results[1].status = "asked")), /was not answered exactly once/);
+  const bad = structuredClone(r.recording);
+  bad.result.notes[1].status = "asked";
+  assert.match(scanRecording({ recording: bad, v0: r.v0, v1: r.v1 }, { identity: ID, test: true }).join("\n"), /status must be done, declined or noted/);
+});
+
 // ---- wrong "yes" answers an independent review found: each one must now be refused -------------------------------------------------
 /**
  * A ZIP built byte by byte so each place a ZIP can carry bytes outside its parts can be filled: `eocdComment`, `centralExtra`,

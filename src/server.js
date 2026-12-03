@@ -3,7 +3,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BrowserAuth, CSP } from "./auth.js";
-import { PRODUCT, SERVER_PROTOCOL, env } from "./constants.js";
+import { PRODUCT, SERVER_CAPS, SERVER_PROTOCOL, env } from "./constants.js";
 import { sha256 } from "./fsutil.js";
 import { ensureStateDir, serverRecordPath, socketPath, stateDir, writeStateFile } from "./paths.js";
 import { setupCheckerStatus, startLateSoffice, startSetupChecker } from "./checker.js";
@@ -532,7 +532,7 @@ export async function startServer({ port = 0 } = {}) {
     try {
       const url = new URL(req.url, "http://x");
       const p = url.pathname;
-      if (p === "/health") return sendJson(res, 200, { ok: true, pid: process.pid, protocol: SERVER_PROTOCOL, sessions: sessions.map.size });
+      if (p === "/health") return sendJson(res, 200, { ok: true, pid: process.pid, protocol: SERVER_PROTOCOL, caps: SERVER_CAPS, sessions: sessions.map.size });
       if (req.method === "POST" && p === "/cli/open") {
         const { file, agent: wants, holder: h } = await readJson(req);
         const holder = typeof h === "string" ? h : undefined;
@@ -598,7 +598,7 @@ export async function startServer({ port = 0 } = {}) {
         checkBinding(s.file, url.searchParams.get("holder")); // backstop: the session found is the bound file's
         await sessions.outlineAhead(s.key, url.searchParams.get("holder") || "agent"); // the outline a delivery carries, built off this thread
         if (res.destroyed) return;
-        handle = sessions.poll(s.key, { ack: url.searchParams.get("ack") === "1", holder: url.searchParams.get("holder") || "agent", full: url.searchParams.get("full") === "1", compact: url.searchParams.get("compact") === "1" });
+        handle = sessions.poll(s.key, { ack: url.searchParams.get("ack") === "1", holder: url.searchParams.get("holder") || "agent", full: url.searchParams.get("full") === "1", compact: url.searchParams.get("compact") === "1", noted: (url.searchParams.get("caps") || "").split(",").includes("noted") });
         const out = await handle.promise;
         if (res.destroyed) return;
         return sendJson(res, 200, out);

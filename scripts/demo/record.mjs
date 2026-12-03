@@ -117,7 +117,7 @@ export function buildRecording(workdir, { agent, test = false, identity = localI
   const results = Array.isArray(run.results) ? run.results : [];
   const notes = comments.map((c, i) => {
     const mine = results.filter((x) => x.comment_id === c.id);
-    if (mine.length !== 1 || !["done", "declined"].includes(mine[0].status)) refuse(`comment ${i + 1} was not answered exactly once`);
+    if (mine.length !== 1 || !["done", "declined", "noted"].includes(mine[0].status)) refuse(`comment ${i + 1} was not answered exactly once`);
     return { n: i + 1, status: mine[0].status, note: untrusted(mine[0].note, CAPS.note) };
   });
 

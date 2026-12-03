@@ -24,6 +24,29 @@ test("a run with no summary from the agent never says No change needed when the 
   assert.equal(autoSummaryText({ applied: 2, declined: 1, asked: 1, written: true }), "2 changed, 1 declined, 1 question");
 });
 
+test("noted comments are counted; a write no changed comment accounts for is said plainly, never as something a note asked", () => {
+  assert.equal(autoSummaryText({ applied: 1, declined: 1, noted: 1, asked: 0, written: true }), "1 changed, 1 declined, 1 noted");
+  assert.equal(autoSummaryText({ applied: 0, declined: 0, noted: 2, asked: 1, written: false }), "2 noted, 1 question");
+  assert.equal(autoSummaryText({ applied: 0, declined: 0, noted: 1, asked: 0, written: true }), "1 noted. Changed the file.");
+  assert.equal(autoSummaryText({ applied: 0, declined: 1, noted: 1, asked: 0, written: true }), "1 declined, 1 noted. Changed the file.");
+  // every run with no noted comment reads exactly as released
+  const released = [
+    [{ applied: 0, declined: 0, asked: 0, written: false }, "No change needed"],
+    [{ applied: 0, declined: 0, asked: 0, written: true }, "Changed the file as your note asked"],
+    [{ applied: 0, declined: 0, asked: 0, written: false, userEdits: 1 }, "Your edits are saved. Nothing else needed changing."],
+    [{ applied: 0, declined: 0, asked: 0, written: true, userEdits: 1 }, "Changed the file as your note asked"],
+    [{ applied: 1, declined: 0, asked: 0, written: true }, "1 changed"],
+    [{ applied: 0, declined: 1, asked: 0, written: false }, "1 declined"],
+    [{ applied: 0, declined: 1, asked: 0, written: true }, "1 declined"],
+    [{ applied: 0, declined: 0, asked: 2, written: false }, "2 questions"],
+    [{ applied: 0, declined: 1, asked: 1, written: true, userEdits: 3 }, "1 declined, 1 question"],
+  ];
+  for (const [input, want] of released) {
+    assert.equal(autoSummaryText(input), want, JSON.stringify(input));
+    assert.equal(autoSummaryText({ ...input, noted: 0 }), want, JSON.stringify(input));
+  }
+});
+
 test("a write that lost a slide is blocked unless an op deleted one", () => {
   const gone = [{ code: "slide_removed", part: "ppt/slides/slide2.xml" }, { code: "part_added", part: "ppt/slides/slide9.xml" }];
   assert.deepEqual(blockingFlags(gone, { rewrites: false, slideDeleted: false }).map((f) => f.code), ["slide_removed"]);

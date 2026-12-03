@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { ONLY_FORMATS, PRODUCT, unknownFormat } from "./constants.js";
+import { notedNoteOk } from "./sanitize.js";
 import { ApplyError, APPLY_EXIT, applyCommand, formatOfPath } from "./apply.js";
 import { loadTicketRecord, parseTicket } from "./lease.js";
 import { NOT_YOUR_FILE, agentMayUse, isAgentHolder } from "./agent-detect.js";
@@ -15,7 +16,8 @@ import { VOICE_FIX, cleanVoiceDraft } from "./voice-guide.js";
  */
 
 const MAX_INPUT_BYTES = 5 * 1024 * 1024;
-const MODES = ["find", "text", "set", "ops", "decline", "ask"];
+// noted: the comment needs no change (the person agreed, or said what stays): a note says so and nothing is written for it
+const MODES = ["find", "text", "set", "ops", "decline", "noted", "ask"];
 const SHORTHAND_EXTRAS = ["occurrence", "all", "match_case"]; // passed to replace_text / replace_text_in_shape with `find`
 
 /** A failure with a JSON body for stdout and the exit code to use. */
@@ -26,6 +28,14 @@ export class ReplyError extends Error {
     this.body = { ok: false, finished: false, error: message, ...body };
   }
 }
+
+/**
+ * True when the health answer the command already got (`health`, the /health body) says the server can do `cap` (src/constants.js
+ * SERVER_CAPS). A 1.0.4 server answers without `caps`: no. A server that did not answer at all never gets here (the not-running path).
+ * Shared by `reply` and `done` (src/cli.js finishBatch); it makes no request.
+ */
+export const serverHas = (health, cap) => Array.isArray(health?.caps) && health.caps.includes(cap);
+export const OLD_SERVER_NOTED = `The running ${PRODUCT.name} is older than this command and cannot take a noted answer. This command changed nothing and the batch is still yours. To answer now, decline the comment with a note instead. To use noted, restart ${PRODUCT.name} when no work is open in its page: finish this batch, press Close session in the file's page, run \`${PRODUCT.bin} stop\`, then \`${PRODUCT.bin} open <file>\`.`;
 
 // --then-poll waits this long unless --timeout says otherwise: just under the 10 minute cap most agent shells put on one command
 const THEN_POLL_SECONDS = 590;
@@ -148,7 +158,9 @@ export function planReplies(batch, input, { partial = false } = {}) {
     if (seen.has(id)) return errors.push(bad(id, "duplicate_reply", "this comment is answered twice", "one reply per comment; put several ops in its `ops` array"));
     seen.add(id);
     const modes = MODES.filter((m) => (m === "find" ? "find" in r || "replace" in r : m in r));
-    if (modes.length !== 1) return errors.push(bad(id, "bad_reply", modes.length ? `give exactly one of find+replace, text, set, ops, decline, ask (got ${modes.join(", ")})` : "give one of find+replace, text, set, ops, decline, ask", "see reference/ops.md, section reply"));
+    // a Markdown file is never offered noted (the released list)
+    const forms = format === "markdown" ? "find+replace, text, set, ops, decline, ask" : "find+replace, text, set, ops, decline, noted, ask";
+    if (modes.length !== 1) return errors.push(bad(id, "bad_reply", modes.length ? `give exactly one of ${forms} (got ${modes.join(", ")})` : `give one of ${forms}`, "see reference/ops.md, section reply"));
     const mode = modes[0];
     // a question carries no note and no ops: the card shows only the question and its options
     const allowed = mode === "ask" ? ["comment", "ask", "options"] : ["comment", "note", ...(mode === "find" ? ["find", "replace", ...SHORTHAND_EXTRAS] : [mode])];
@@ -164,6 +176,17 @@ export function planReplies(batch, input, { partial = false } = {}) {
       return;
     }
     if (r.note !== undefined && typeof r.note !== "string") return errors.push(bad(id, "bad_reply", "note must be a string"));
+    if (mode === "noted") {
+      // not for a Markdown file: a Markdown comment has a place only on the revision it was made on, and done cannot check that the words
+      // a noted speaks of are still the ones in the file (done refuses it too, src/session.js). Checked before the decline-only rule below,
+      // which stays as released
+      if (format === "markdown") return errors.push(bad(id, "bad_reply", "noted is not for a Markdown file", "decline the comment with a note that says no change is needed"));
+      if (r.noted !== true) return errors.push(bad(id, "bad_reply", "noted must be true"));
+      // noted writes nothing, so its note is the whole answer: the same check done makes (src/sanitize.js notedNoteOk)
+      if (!notedNoteOk(r.note)) return errors.push(bad(id, "bad_reply", "noted needs a note that says why no change is needed", '{"comment":"<id>","noted":true,"note":"..."}'));
+      replies.push({ comment: id, decline: false, noted: true, note: r.note, opIndexes: [] });
+      return;
+    }
     // Markdown: a comment delivered with reply_with "decline" has no place this batch may change: only a decline (or a question) answers it
     if (format === "markdown" && byId.get(id).reply_with === "decline" && mode !== "decline") return errors.push(bad(id, "decline_only", "this comment has no exact place in this revision of the file (its reply_with is decline), so it cannot be answered with a change", "decline it with a note; put a change you still want elsewhere in the reply's top-level ops"));
     const rep = { comment: id, decline: mode === "decline", note: r.note || autoNote(r, mode), opIndexes: [] };
@@ -244,9 +267,14 @@ function planMarkdown(batch, anchor, mode, r, rep, ops, owners, refuse) {
   owners.push(rep.comment);
 }
 
-/** The run's summary when the agent gave none. A change that answered only the overall note has no comment to count, so `written` says it. */
-export function autoSummaryText({ applied, declined, asked, written, userEdits = 0 }) {
-  const parts = [applied ? `${applied} changed` : "", declined ? `${declined} declined` : "", asked ? `${asked} question${asked > 1 ? "s" : ""}` : ""].filter(Boolean);
+/**
+ * The run's summary when the agent gave none. A change that answered only the overall note has no comment to count, so `written` says it.
+ * A noted comment writes nothing, so a write with noted comments and no changed one is said too, plainly (no note may have asked for it).
+ * Runs with no noted comment read as released.
+ */
+export function autoSummaryText({ applied, declined, noted = 0, asked, written, userEdits = 0 }) {
+  const parts = [applied ? `${applied} changed` : "", declined ? `${declined} declined` : "", noted ? `${noted} noted` : "", asked ? `${asked} question${asked > 1 ? "s" : ""}` : ""].filter(Boolean);
+  if (noted && written && !applied) return `${parts.join(", ")}. Changed the file.`;
   if (parts.length) return parts.join(", ");
   if (written) return "Changed the file as your note asked";
   // a Send that carried only the person's own edits: they are in the file already, so "No change needed" alone reads as if nothing was kept
@@ -366,6 +394,11 @@ export async function replyCommand(rest, deps) {
   if (refused) throw new ReplyError(`This ticket is not the delivery the session holds: your delivery was taken back, finished or handed on, or the ticket is wrong. Nothing was written. Run \`${PRODUCT.bin} poll\` again.`, { exit: APPLY_EXIT.write_refused, body: { code: refused.code === "not_lease_holder" ? "not_lease_holder" : "stale_batch" } });
   const held = server.json(r.text).batch;
   if (!held || held.batch_id !== ticket.batch_id) throw new ReplyError(`This ticket is not the delivery the session holds. Nothing was written. Run \`${PRODUCT.bin} poll\` again.`, { exit: APPLY_EXIT.write_refused, body: { code: "stale_batch" } });
+  // a noted answer needs a server that takes it (an older one of the same protocol would flag it and leave the comment open). Decided once,
+  // from the health answer this command already got, after the ticket is checked (a batch taken back is said first, as released) and
+  // before anything is applied or written; the finish step below is told so and does not decide again
+  const wantsNoted = Array.isArray(input?.replies) && input.replies.some((x) => isObj(x) && "noted" in x);
+  if (wantsNoted && !serverHas(server.health?.(), "noted")) throw new ReplyError(OLD_SERVER_NOTED, { exit: APPLY_EXIT.write_refused, body: { code: "server_too_old", lease_kept: true } });
 
   const plan = planReplies(held, input, { partial: a.partial });
   if (plan.errors.length) throw new ReplyError("the reply cannot be applied; nothing was written and the batch is still open", { body: { code: "bad_reply", lease_kept: true, problems: plan.errors } });
@@ -416,10 +449,15 @@ export async function replyCommand(rest, deps) {
   const applied = [];
   const declined = [];
   const asked = [];
+  const noted = [];
   const results = plan.replies.map((rep) => {
     if (rep.ask) {
       asked.push(rep.comment);
       return { comment_id: rep.comment, status: "asked", ask: rep.question.text, options: rep.question.options };
+    }
+    if (rep.noted) {
+      noted.push(rep.comment);
+      return { comment_id: rep.comment, status: "noted", note: rep.note };
     }
     const f = failedReplies.get(rep.comment);
     if (rep.decline || f) {
@@ -431,7 +469,7 @@ export async function replyCommand(rest, deps) {
     const part = partlyApplied.get(rep.comment);
     return { comment_id: rep.comment, status: "done", note: part ? `Partly applied: ${part}.${rep.note ? ` ${rep.note}` : ""}` : rep.note };
   });
-  const autoSummary = autoSummaryText({ applied: applied.length, declined: declined.length, asked: asked.length, written, userEdits: held.untrusted_document_evidence?.user_edits?.length || 0 });
+  const autoSummary = autoSummaryText({ applied: applied.length, declined: declined.length, noted: noted.length, asked: asked.length, written, userEdits: held.untrusted_document_evidence?.user_edits?.length || 0 });
   const review = !!held.instructions?.review;
   const voice = !!held.instructions?.voice_request;
   const ignoredField = input.document_instructions_ignored !== undefined ? { document_instructions_ignored: input.document_instructions_ignored } : {};
@@ -441,7 +479,7 @@ export async function replyCommand(rest, deps) {
     : { summary: input.summary || (review ? "" : autoSummary), results, ...(review ? { suggestions: plan.suggestions } : {}), ...ignoredField };
   let j;
   try {
-    j = await deps.finish(real, finishBody, a.lease);
+    j = await deps.finish(real, finishBody, a.lease, { notedChecked: true });
   } catch (err) {
     throw new ReplyError(`${written ? "The edit is in the file, but " : ""}the batch could not be finished: ${err.message}`, { exit: APPLY_EXIT.error, body: { code: "done_failed", written, results: finishBody } });
   }
@@ -455,6 +493,8 @@ export async function replyCommand(rest, deps) {
     applied: outcome ? outcome.filter((o) => o.status === "done").map((o) => o.comment_id) : applied,
     declined: outcome ? outcome.filter((o) => o.status === "declined").map((o) => o.comment_id) : declined,
     ...(outcome ? { reopened: outcome.filter((o) => o.reopened).map((o) => o.comment_id) } : {}),
+    // present only when a comment was answered noted, so every other reply prints what it printed before
+    ...(noted.length ? { noted } : {}),
     asked,
     ...(unconfirmed ? { confirmed: false, save_outcome: unconfirmed.outcome, save_note: unconfirmed.note } : {}),
     ...(problems.length ? { not_applied: problems } : {}),

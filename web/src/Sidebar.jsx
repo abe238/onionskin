@@ -16,8 +16,9 @@ import { ReviewDropped, ReviewRow, Suggestions } from "./Suggestions.jsx";
 import { ShieldChip, ShieldNote } from "./Shield.jsx";
 import { COMMENT_TEXT_MAX, NOTE_MAX } from "../../src/retain.js"; // pure: the boxes take what the server keeps, so nothing typed is cut
 
-// A comment's own state: Waiting once the batch is out, then a check mark or a declined mark the moment its result is known.
-const STATUS = { draft: "Draft", sent: "Waiting", queued: "Queued", done: "Done", declined: "Declined", asked: "Needs your answer" };
+// A comment's own state: Waiting once the batch is out, then a check mark or a declined mark the moment its result is known. Noted (no
+// change was needed, the agent's note says why) has no mark and a neutral badge: it is neither a change nor a refusal.
+const STATUS = { draft: "Draft", sent: "Waiting", queued: "Queued", done: "Done", declined: "Declined", noted: "Noted", asked: "Needs your answer" };
 // A sent comment whose batch is no longer out got no answer from the agent: say so instead of pulsing forever.
 const waitingOn = (c, session) => !c.batchId || c.batchId === session.deliveredBatchId || c.batchId === session.pendingBatchId;
 const KIND = { text: "Text", cell: "Cell", format: "Formatting", undo: "Undo", redo: "Redo", "paragraph.insert": "New paragraph", "paragraph.delete": "Deleted paragraph", table: "Table", "table.insert": "New table", "table.delete": "Deleted table" };
@@ -84,10 +85,10 @@ function Card({ ack, live, mac, readOnly, held, checking, slow, c, n, rz, focus,
   // (a comment on the file while the person has an unsent edit: the text changed after it was made. A comment made ON that draft has
   // its place in it: an ordinary draft card)
   const mdNoPlace = format === "markdown" && ((rz ? !rz.loc : !c.anchor?.location) || (mdDraft && c.status === "draft" && !c.anchor?.location?.draftSha));
-  const mdAgain = mdNoPlace && !["done", "declined", "asked"].includes(c.status);
+  const mdAgain = mdNoPlace && !["done", "declined", "noted", "asked"].includes(c.status);
   // HTML: a comment the agent has answered whose place is not found any more (most often the agent changed the very words it was made
   // on, or took the element out as asked) shows its answer and the words it was made on, with no alarm. An open one keeps the warning.
-  const htmlNoPlace = format === "html" && !!rz && !rz.loc && ["done", "declined"].includes(c.status);
+  const htmlNoPlace = format === "html" && !!rz && !rz.loc && ["done", "declined", "noted"].includes(c.status);
   const moved = format === "markdown" || htmlNoPlace ? false : rz && !rz.loc;
   const loc = rz?.loc || c.anchor?.location;
   const state = mdAgain ? "select-again" : mdNoPlace || htmlNoPlace ? "no-place" : moved ? "moved" : rz ? "ok" : "local";
@@ -487,7 +488,7 @@ export function Sidebar(p) {
   const toggle = (id, now) => setManual((m) => ({ ...m, [id]: !now }));
   const tailRun = stack[stack.length - 1]?.t === "run" ? stack[stack.length - 1].a : null;
   const hasError = (a) => (a.flags || []).some((f) => f.severity === "error");
-  const cardFold = (c) => ["done", "declined"].includes(c.status);
+  const cardFold = (c) => ["done", "declined", "noted"].includes(c.status);
   const cardOpen = (c) => !cardFold(c) || (manual[c.id] ?? (!!tailRun && c.batchId === tailRun.batchId));
   const runOpen = (a) => manual[a.id] ?? (a === tailRun || (a === latest && hasError(a)) || (a.kind === "voice" && a === session.activity.find((x) => x.kind === "voice"))); // the newest voice entry holds "Review draft"
   const foldableCards = stack.filter((it) => it.t === "comment" && cardFold(it.c)).map((it) => it.c);

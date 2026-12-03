@@ -8,7 +8,7 @@ import { anchorWork, weakDurable } from "./anchor-work.js";
 import { scanBudget } from "./text.js";
 import { CapError } from "./xml.js";
 import { checkRegularOwned, readOwned, readStamped, replaceGuarded, sha256, Snapshots, WriteConflict, writeSiblingCopy } from "./fsutil.js";
-import { buildBatch, compactBatch, withOutline } from "./batch.js";
+import { buildBatch, compactBatch, forClient, withOutline } from "./batch.js";
 import { styleChangedOutside, styleNote } from "./style.js";
 import { guideChangedOutside, voiceGuide, writeDraft } from "./voice-store.js";
 import { cleanVoiceDraft } from "./voice-guide.js";
@@ -24,7 +24,7 @@ import { ACTIVE_REFUSED } from "./html-active.js";
 import { execFile } from "node:child_process";
 import { reopenCommand } from "./person.js";
 import { sessionKey, stateDir, sub, writeStateFile } from "./paths.js";
-import { cleanFlag, hasControlChars, untrusted, userText } from "./sanitize.js";
+import { RESULT_NOTE_MAX, cleanFlag, hasControlChars, notedNoteOk, untrusted, userText } from "./sanitize.js";
 import { addUpdate, historyDetail, historyList, visibleUpdates } from "./history.js";
 import { BAD_QUESTION_NOTE, QUESTIONS_PER_BATCH, cleanQuestion } from "./question.js";
 import { validateOps } from "./ops/schema.js";
@@ -1780,7 +1780,7 @@ export class Sessions extends EventEmitter {
    * ack=true acknowledges a finished run and renews the lease of a run in progress. compact=true (only `reply --then-poll` asks) lets a holder that was briefed already get the short form (see compactBatch);
    * every other poll, including a new agent conversation on the same file that shares the saved holder, gets the complete batch. full=true overrides compact.
    */
-  poll(key, { ack = false, holder = "agent", full = false, compact = false } = {}) {
+  poll(key, { ack = false, holder = "agent", full = false, compact = false, noted = false } = {}) {
     const s = this.get(key);
     if (holder === LOCAL_HOLDER) throw new HttpError(400, "this holder id is reserved for Onionskin itself; poll with another one", { code: "reserved_holder" });
     // the background agent's holder is bound to its own file, and it never takes a file from an agent that polls it (that agent supersedes it instead)
@@ -1799,7 +1799,7 @@ export class Sessions extends EventEmitter {
       old.resolve({ status: "superseded", next_step: "Another poller took over this file." });
       if (isBgHolder(old.holder) && old.holder !== holder) this.emit("superseded", s, old.holder);
     }
-    const p = { holder, full, compact, resolve: resolveFn };
+    const p = { holder, full, compact, noted, resolve: resolveFn };
     s.pollers.push(p);
     if (s.closed) {
       s.pollers = s.pollers.filter((x) => x !== p);
@@ -1834,10 +1834,12 @@ export class Sessions extends EventEmitter {
     // the commands in it carry this delivery's ticket (`--lease`), so an agent that runs them as printed names its own delivery
     const ticket = ticketOf(batch.batch_id, s.delivered.lease.token);
     const lease = { holder: p.holder, token: s.delivered.lease.token };
-    const shown = this.#withMarkdown(s, this.#withOutline(s, batch, p.holder));
+    // noted: the poller said it takes a noted answer (a 1.0.4 CLI never does, and gets the released instructions)
+    const told = forClient(batch, { noted: p.noted === true });
+    const shown = this.#withMarkdown(s, this.#withOutline(s, told, p.holder));
     const briefed = this.briefed.get(s.key) || this.briefed.set(s.key, new Set()).get(s.key);
     if (briefed.has(p.holder) && p.compact && !p.full) {
-      p.resolve(compactBatch(shown, { file: s.file, ticket, lease }));
+      p.resolve(compactBatch(shown, { file: s.file, ticket, lease, noted: p.noted === true }));
       return;
     }
     briefed.add(p.holder);
@@ -1845,7 +1847,7 @@ export class Sessions extends EventEmitter {
       ...shown,
       // a voice batch writes nothing, so it has no how_to_apply
       ...(batch.how_to_apply ? { how_to_apply: { ...batch.how_to_apply, command: batch.how_to_apply.command.replace(/( --ops \S+)/, `$1 --lease ${ticket}`), rules: batch.how_to_apply.rules.map((r) => r.replaceAll("<ticket>", ticket)) } } : {}),
-      next_step: batch.next_step.replace(/( --results \S+)$/, `$1 --lease ${ticket}`).replaceAll("<ticket>", ticket),
+      next_step: told.next_step.replace(/( --results \S+)$/, `$1 --lease ${ticket}`).replaceAll("<ticket>", ticket),
       lease,
       lease_ticket: ticket,
     });
@@ -2419,9 +2421,18 @@ export class Sessions extends EventEmitter {
     const entries = [];
     const updates = [];
     const asks = this.#askPlan(s, run);
+    // noted (the comment needs no change: a note, nothing written for it) is kept only for a comment delivered in THIS batch (a draft saved
+    // while the agent held the batch stays a draft and goes with the next Send), only as the one result naming that comment in the whole
+    // list (a list longer than the 1,000 entries read here cannot be counted, so none of its noted results is kept), with a note that says
+    // something (src/sanitize.js notedNoteOk, the check reply makes), and never in a Markdown file (reply refuses it too). Anything else
+    // is a bad result: flagged, nothing changed. done, declined and asked keep their released lookup.
+    const delivered = new Set((run.batch.instructions?.comments || []).map((x) => x.id));
+    const named = new Map();
+    for (const r of list.slice(0, 1000)) named.set(String(r?.comment_id), (named.get(String(r?.comment_id)) || 0) + 1);
+    const notedOk = (r) => s.format !== "markdown" && list.length <= 1000 && delivered.has(String(r.comment_id)) && named.get(String(r.comment_id)) === 1 && notedNoteOk(r.note);
     for (const r of list.slice(0, 1000)) {
       const c = byId.get(String(r.comment_id));
-      if (!c || !["done", "declined", "asked"].includes(r.status) || (r.status === "asked" && !asks.allowed(c))) {
+      if (!c || !["done", "declined", "noted", "asked"].includes(r.status) || (r.status === "asked" && !asks.allowed(c)) || (r.status === "noted" && !notedOk(r))) {
         flags.push({ code: "unknown_result", severity: "warn", comment_id: String(r.comment_id).slice(0, 64) });
         continue;
       }
@@ -2438,7 +2449,7 @@ export class Sessions extends EventEmitter {
         }
         continue;
       }
-      const note = userText(r.note ?? "", 1000);
+      const note = userText(r.note ?? "", RESULT_NOTE_MAX);
       updates.push({ c, status: r.status, result: note });
       entries.push({ comment_id: c.id, status: r.status, note });
     }
@@ -3061,7 +3072,7 @@ export class Sessions extends EventEmitter {
   /** The comments of the waiting batch, as revert() moves them: the run's comments become drafts first, so only the others are left. */
   #revertComments(s, entry) {
     const ids = new Set(s.pending.instructions.comments.map((c) => c.id));
-    return s.comments.filter((c) => ids.has(c.id) && !(c.batchId === entry.batchId && ["done", "declined", "asked"].includes(c.status)));
+    return s.comments.filter((c) => ids.has(c.id) && !(c.batchId === entry.batchId && ["done", "declined", "noted", "asked"].includes(c.status)));
   }
 
   revert(key, activityId, { prepared = null } = {}) {
@@ -3110,7 +3121,7 @@ export class Sessions extends EventEmitter {
     entry.reverted = true;
     // the run's comments were answered against a version that no longer exists: they are drafts again
     for (const c of s.comments) {
-      if (c.batchId === entry.batchId && ["done", "declined", "asked"].includes(c.status)) {
+      if (c.batchId === entry.batchId && ["done", "declined", "noted", "asked"].includes(c.status)) {
         if (c.status === "asked") delete c.question; // asked about a version that no longer exists
         c.status = "draft";
         // Markdown: the agent's note stays on the reopened card, with the reason (the run keeps it too)

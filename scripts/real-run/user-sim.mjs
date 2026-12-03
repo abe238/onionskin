@@ -171,7 +171,7 @@ try {
   // 7. assertions
   row("agent run finished", outcome === "finished", outcome);
   if (batch) row("the batch carried the overall note and every comment", (batch.instructions.overall_note || "") === overall && batch.instructions.comments.length === texts.length, `${batch.instructions.comments.length} comments, note ${JSON.stringify(batch.instructions.overall_note)}`);
-  row("every comment has a status", comments.length === texts.length && comments.every((c) => c.status === "done" || c.status === "declined"), comments.map((c) => `${c.status}`).join(","));
+  row("every comment has a status", comments.length === texts.length && comments.every((c) => ["done", "declined", "noted"].includes(c.status)), comments.map((c) => `${c.status}`).join(","));
   row("every comment answered with a note", comments.every((c) => (c.note || "").trim().length > 0), `${comments.filter((c) => (c.note || "").trim()).length}/${comments.length} notes`);
   if (ui.where) row("same slide in view after reload (px offset recorded only)", whereBefore != null && whereBefore === whereAfter, `slide ${whereBefore} -> ${whereAfter}; offset ${evidence.reload_offset_px} px`);
   else row("reload offset under 40 px", evidence.reload_offset_px != null && Math.abs(evidence.reload_offset_px) < 40, `${evidence.reload_offset_px} px (before ${beforeY}, after ${afterY})`);

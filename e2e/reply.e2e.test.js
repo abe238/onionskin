@@ -107,6 +107,33 @@ describe("agent answers with `onionskin reply` (DOCX)", () => {
     await page.locator('[data-testid="comment-card"][data-status="declined"]').first().waitFor({ timeout: 20000 });
   });
 
+  test("a comment that needs no change is answered noted: a neutral Noted badge, the run counts it, nothing is written", async () => {
+    await page.waitForTimeout(1500);
+    await commentOn("Paragraph 152:", "This version wins.");
+    const p3 = w.spawnCli(["poll", file, "--ack", "--timeout", "30"]);
+    await page.locator('[data-testid="send"]').click();
+    const res = await Promise.race([p3.done, new Promise((r) => setTimeout(() => r(null), 30000))]);
+    assert.ok(res, "poll did not return");
+    const b = JSON.parse(res.stdout);
+    const c = b.instructions.comments[0];
+    const before = await readZipText(file, "word/document.xml");
+    const r = await w.cli(["reply", file, "--lease", b.lease_ticket, "--json", JSON.stringify({ replies: [{ comment: c.id, noted: true, note: "Agreed, it stays as it is." }] })]);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout).noted, [c.id]);
+    const card = page.locator('[data-testid="comment-card"][data-status="noted"]').first();
+    await card.waitFor({ timeout: 20000 });
+    const badge = card.locator('[data-testid="card-state"]');
+    assert.equal((await badge.textContent()).trim(), "Noted");
+    // neutral: no mark (the done check, the declined cross), and not the done green or the warning color of a declined run chip
+    assert.equal(await badge.locator("svg").count(), 0);
+    const colorOf = (v) => page.evaluate((x) => { const s = document.createElement("span"); s.style.color = `var(${x})`; document.body.append(s); const c = getComputedStyle(s).color; s.remove(); return c; }, v);
+    const color = await badge.evaluate((el) => getComputedStyle(el).color);
+    assert.notEqual(color, await colorOf("--ok"));
+    assert.notEqual(color, await colorOf("--warn"));
+    assert.equal(await page.locator('[data-testid="activity-summary"]', { hasText: "1 noted" }).count(), 1);
+    assert.equal(await readZipText(file, "word/document.xml"), before, "nothing written");
+  });
+
   test("zero CSP violations and zero page errors", async () => {
     assert.deepEqual(cspViolations(br.log), []);
     assert.deepEqual(br.log.errors, []);
